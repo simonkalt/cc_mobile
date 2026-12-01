@@ -1151,9 +1151,9 @@ Apply this personality throughout the entire cover letter. This instruction take
             body_para_note = ""
             if any("body paragraph" in t.lower() for t in ph):
                 body_para_note = (
-                    " For <<body paragraphs>> only: write one or more paragraphs; separate paragraphs "
-                    "with a single blank line inside that slot. Do not add or remove blank lines "
-                    "before/after that block relative to the template."
+                    " For <<body paragraphs>> only: write two or three short paragraphs, never one block; "
+                    "separate those paragraphs with a single blank line inside that slot. Do not add or "
+                    "remove blank lines before/after that block relative to the template."
                 )
             hm_company_rule = ""
             if any("hiring manager" in t.lower() for t in ph) and any(
@@ -1176,7 +1176,7 @@ RULES:
 - Your "content" output must reproduce this template line-for-line.
 - Replace <<placeholders>> with real data; keep every blank line exactly as shown.
 - Do not collapse, add, or remove blank lines.
-- For <<body paragraphs>>: write one or more paragraphs separated by single blank lines.{hm_company_rule}
+- For <<body paragraphs>>: write two or three short paragraphs separated by single blank lines. Do not put the whole body in one paragraph.{hm_company_rule}
 
 {line_layout_spec}
 
