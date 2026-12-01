@@ -569,6 +569,7 @@ class JobInfoRequest(BaseModel):
     tone: str = "Professional"
     address: str = ""  # City, State
     phone_number: str = ""
+    reasoning_effort: Optional[str] = None  # Writing-style slider: low / medium / high
     user_id: Optional[str] = None  # Optional user ID to access custom personality profiles
     user_email: Optional[str] = None  # Optional user email to access custom personality profiles
 
@@ -1601,6 +1602,7 @@ async def handle_chat(request: Request):
                 phone_number=job_request.phone_number,
                 user_id=job_request.user_id,
                 user_email=job_request.user_email,
+                reasoning_effort=job_request.reasoning_effort,
             )
             return result
         else:
@@ -1691,6 +1693,7 @@ async def handle_job_info(request: JobInfoRequest):
         phone_number=request.phone_number,
         user_id=request.user_id,
         user_email=request.user_email,
+        reasoning_effort=request.reasoning_effort,
     )
     return result
 

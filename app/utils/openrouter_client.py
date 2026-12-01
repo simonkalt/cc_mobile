@@ -16,6 +16,7 @@ from app.utils.llm_token_limits import (
     OPENAI_SUNSET_REPLACEMENT,
     RETIRED_OPENAI_MODEL_IDS,
     max_output_tokens_for_model,
+    writing_controls_for_model,
 )
 
 logger = logging.getLogger(__name__)
@@ -125,12 +126,14 @@ def openrouter_chat(
     max_tokens: Optional[int] = None,
     temperature: Optional[float] = None,
     timeout: Optional[float] = None,
+    reasoning_effort: Optional[str] = None,
 ) -> str:
     """
     Call OpenRouter chat.completions and return assistant text content.
 
     Uses OpenAI-compatible ``max_tokens`` for all models (no per-provider
-    max_completion_tokens branching).
+    max_completion_tokens branching). ``reasoning_effort`` is forwarded only
+    for GPT-5/GPT-6 models; GPT-6 also gets a matching ``verbosity``.
     """
     canonical = canonicalize_app_model(app_model)
     slug = to_openrouter_model(canonical)
@@ -148,7 +151,20 @@ def openrouter_chat(
     if timeout is not None:
         kwargs["timeout"] = timeout
 
-    logger.info("OpenRouter chat: app_model=%s slug=%s max_tokens=%s", canonical, slug, max_tokens)
+    controls = writing_controls_for_model(canonical, reasoning_effort)
+    if controls:
+        # GPT-6 rejects sampling params whenever reasoning effort is set.
+        kwargs.pop("temperature", None)
+        kwargs["extra_body"] = controls
+
+    logger.info(
+        "OpenRouter chat: app_model=%s slug=%s max_tokens=%s reasoning_effort=%s verbosity=%s",
+        canonical,
+        slug,
+        max_tokens,
+        controls.get("reasoning_effort"),
+        controls.get("verbosity"),
+    )
     response = client.chat.completions.create(**kwargs)
     content = response.choices[0].message.content
     return content if content is not None else ""

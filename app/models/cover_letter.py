@@ -26,6 +26,7 @@ class JobInfoRequest(BaseModel):
     tone: str = "Professional"
     address: str = ""  # City, State
     phone_number: str = ""
+    reasoning_effort: Optional[str] = None  # Writing-style slider: low / medium / high
     user_id: Optional[str] = None  # Optional user ID to access custom personality profiles
     user_email: Optional[str] = None  # Optional user email to access custom personality profiles
     client_generate_start_ms: Optional[int] = None  # Optional: epoch ms from frontend click on "Generate Letter"
@@ -51,6 +52,7 @@ class CoverLetterWithTextResumeRequest(BaseModel):
     tone: str = "Professional"
     address: str = ""  # City, State
     phone_number: str = ""
+    reasoning_effort: Optional[str] = None  # Writing-style slider: low / medium / high
     user_id: Optional[str] = None  # Optional user ID to access custom personality profiles
     user_email: Optional[str] = None  # Optional user email to access custom personality profiles
     client_generate_start_ms: Optional[int] = None  # Optional: epoch ms from frontend click on "Generate Letter"

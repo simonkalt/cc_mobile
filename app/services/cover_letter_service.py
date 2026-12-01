@@ -58,6 +58,7 @@ from app.utils.llm_token_limits import (
     max_output_tokens_for_model,
     resolve_openai_model,
     uses_openai_max_completion_tokens,
+    writing_controls_for_model,
 )
 from app.utils.grok_client import (
     GROK_MODEL_ID,
@@ -731,6 +732,7 @@ def get_job_info(
     letter_template_name: Optional[str] = None,
     letter_template_index: Optional[Any] = None,
     letter_template_auto_pick: Optional[bool] = None,
+    reasoning_effort: Optional[str] = None,
 ):
     """
     Generate cover letter based on job information using specified LLM.
@@ -1411,6 +1413,7 @@ Apply them exactly. They take priority over any conflicting earlier instructions
                 app_model=app_model,
                 messages=messages,
                 max_tokens=max_output_tokens_for_model(app_model),
+                reasoning_effort=reasoning_effort,
             )
             logger.info(
                 "OpenRouter response length: %s characters (app_model=%s)",
@@ -1450,19 +1453,12 @@ Apply them exactly. They take priority over any conflicting earlier instructions
             r = response.text
             logger.info(f"Gemini response length: {len(r)} characters")
 
-        elif llm == "ChatGPT" or llm == gpt_model or llm in (
-            "gpt-4.1",
-            "gpt-5.5",
-            "gpt-5.2",
-            "gpt-6.2-sol",
-        ):
+        elif llm == "ChatGPT" or llm == gpt_model or (llm or "").lower().startswith("gpt-"):
             if not OPENAI_AVAILABLE or not settings.OPENAI_API_KEY:
                 raise ValueError("OpenAI not available or API key not set")
             client = OpenAI(api_key=settings.OPENAI_API_KEY)
             openai_model = resolve_openai_model(
-                llm
-                if llm in ("gpt-4.1", "gpt-5.5", "gpt-5.2", "gpt-6.2-sol")
-                else gpt_model,
+                llm if (llm or "").lower().startswith("gpt-") else gpt_model,
                 fallback=gpt_model,
             )
             messages = _build_chat_messages()
@@ -1470,18 +1466,28 @@ Apply them exactly. They take priority over any conflicting earlier instructions
             _log_prompt_length(llm, messages=messages)
             _write_llm_prompt_log(llm, messages=messages)
             openai_max_tokens = max_output_tokens_for_model(openai_model)
+            writing_controls = writing_controls_for_model(openai_model, reasoning_effort)
             if uses_openai_max_completion_tokens(openai_model):
-                response = client.chat.completions.create(
-                    model=openai_model,
-                    messages=messages,
-                    max_completion_tokens=openai_max_tokens,
-                )
+                create_kwargs: Dict[str, Any] = {
+                    "model": openai_model,
+                    "messages": messages,
+                    "max_completion_tokens": openai_max_tokens,
+                }
             else:
-                response = client.chat.completions.create(
-                    model=openai_model,
-                    messages=messages,
-                    max_tokens=openai_max_tokens,
-                )
+                create_kwargs = {
+                    "model": openai_model,
+                    "messages": messages,
+                    "max_tokens": openai_max_tokens,
+                }
+            if writing_controls:
+                create_kwargs["extra_body"] = writing_controls
+            logger.info(
+                "OpenAI chat: model=%s reasoning_effort=%s verbosity=%s",
+                openai_model,
+                writing_controls.get("reasoning_effort"),
+                writing_controls.get("verbosity"),
+            )
+            response = client.chat.completions.create(**create_kwargs)
             r = response.choices[0].message.content
 
         elif llm == "Grok" or is_grok_model(llm):

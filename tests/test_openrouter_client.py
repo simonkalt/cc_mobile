@@ -52,6 +52,50 @@ def test_canonicalize_app_model(raw, canonical):
     assert canonicalize_app_model(raw) == canonical
 
 
+def test_openrouter_chat_forwards_thoughtful_controls(monkeypatch):
+    captured = {}
+
+    class _Message:
+        content = "letter"
+
+    class _Choice:
+        message = _Message()
+
+    class _Response:
+        choices = [_Choice()]
+
+    class _Completions:
+        def create(self, **kwargs):
+            captured.update(kwargs)
+            return _Response()
+
+    class _Chat:
+        completions = _Completions()
+
+    class _Client:
+        chat = _Chat()
+
+    monkeypatch.setattr(
+        "app.utils.openrouter_client.get_openrouter_client", lambda: _Client()
+    )
+    from app.utils.openrouter_client import openrouter_chat
+
+    text = openrouter_chat(
+        app_model="gpt-5.6-sol",
+        messages=[{"role": "user", "content": "Write a cover letter."}],
+        max_tokens=128,
+        temperature=0.7,
+        reasoning_effort="high",
+    )
+    assert text == "letter"
+    assert captured["model"] == "openai/gpt-6.2-sol"
+    assert "temperature" not in captured
+    assert captured["extra_body"] == {
+        "reasoning_effort": "high",
+        "verbosity": "high",
+    }
+
+
 def test_registry_models_are_mapped():
     for name in (
         "gpt-5.5",
