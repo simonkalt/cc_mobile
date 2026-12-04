@@ -235,8 +235,13 @@ def submit_answer(
         raise TrainerError("That question is not part of this interview", 400)
     if not audio_bytes:
         raise TrainerError("Audio file is empty", 400)
-    max_bytes = int(settings.PERSONALITY_TRAINER_MAX_BYTES or 8 * 1024 * 1024)
+    max_bytes = int(settings.PERSONALITY_TRAINER_MAX_BYTES or 16 * 1024 * 1024)
     if len(audio_bytes) > max_bytes:
+        logger.info(
+            "Personality trainer audio rejected: %s bytes over limit %s",
+            len(audio_bytes),
+            max_bytes,
+        )
         raise TrainerError("Audio file is too large", 400)
     normalized_type = _normalize_audio_type(content_type, filename)
     transcript, duration = transcribe_audio(audio_bytes, filename or "answer.wav", normalized_type)
@@ -335,13 +340,20 @@ def transcribe_audio(audio_bytes: bytes, filename: str, content_type: str) -> tu
         from openai import OpenAI
     except ImportError as exc:
         raise TrainerError("Transcription is not available", 503) from exc
-    client = OpenAI(api_key=api_key)
+    client = OpenAI(api_key=api_key, timeout=90.0)
     model = (settings.PERSONALITY_TRAINER_TRANSCRIBE_MODEL or "whisper-1").strip()
-    response = client.audio.transcriptions.create(
-        model=model,
-        file=(filename, io.BytesIO(audio_bytes), content_type),
-        response_format="verbose_json",
-    )
+    try:
+        response = client.audio.transcriptions.create(
+            model=model,
+            file=(filename, io.BytesIO(audio_bytes), content_type),
+            response_format="verbose_json",
+        )
+    except Exception as exc:
+        logger.exception("Personality trainer transcription failed")
+        raise TrainerError(
+            "That recording could not be transcribed. Try again.",
+            502,
+        ) from exc
     if isinstance(response, dict):
         text = response.get("text") or ""
         duration = response.get("duration")

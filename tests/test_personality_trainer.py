@@ -190,6 +190,38 @@ class PersonalityTrainerTests(unittest.TestCase):
         self.assertEqual(len(later["questions"]), 4)
         self.assertNotIn(question_id, [q["questionId"] for q in later["questions"]])
 
+    def test_browser_rate_answer_under_two_minutes_is_accepted(self):
+        # 0:29 left on the 2:00 clock is ~91s. At 48 kHz 16-bit mono that is
+        # over the old 8 MB cap and was rejected before transcription.
+        session = create_session(str(self.user_id))
+        audio = bytes(91 * 48000 * 2)
+        answer = submit_answer(
+            session["sessionId"],
+            str(self.user_id),
+            0,
+            audio,
+            "audio/wav",
+            "answer.wav",
+        )
+        self.assertEqual(answer["transcript"], "I took the lead when the launch slipped.")
+
+    def test_audio_over_byte_cap_is_rejected(self):
+        session = create_session(str(self.user_id))
+        with patch(
+            "app.services.personality_trainer_service.settings.PERSONALITY_TRAINER_MAX_BYTES",
+            8,
+        ):
+            with self.assertRaises(TrainerError) as caught:
+                submit_answer(
+                    session["sessionId"],
+                    str(self.user_id),
+                    0,
+                    b"0123456789",
+                    "audio/wav",
+                    "answer.wav",
+                )
+        self.assertIn("too large", caught.exception.detail)
+
     def test_overlong_audio_is_rejected_and_not_stored(self):
         session = create_session(str(self.user_id))
         with patch(

@@ -225,8 +225,9 @@ class Settings:
     PERSONALITY_TRAINER_MAX_SECONDS: float = float(
         os.getenv("PERSONALITY_TRAINER_MAX_SECONDS", "120")
     )
+    # 2:00 of 48 kHz 16-bit mono WAV is ~11.5 MB. 8 MB rejected a normal web answer.
     PERSONALITY_TRAINER_MAX_BYTES: int = int(
-        os.getenv("PERSONALITY_TRAINER_MAX_BYTES", str(8 * 1024 * 1024))
+        os.getenv("PERSONALITY_TRAINER_MAX_BYTES", str(16 * 1024 * 1024))
     )
     ANTHROPIC_API_KEY: Optional[str] = os.getenv("ANTHROPIC_API_KEY")
     GOOGLE_API_KEY: Optional[str] = os.getenv("GOOGLE_API_KEY")
