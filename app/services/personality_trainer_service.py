@@ -547,11 +547,13 @@ def complete_session(session_id: str, user_id: str) -> dict:
         model,
         voice_note,
     )
-    chart_scores = _chart_scores(traits) if voice_note and overview else None
+    # Always store the Big Five chart from scoring. Overview is requested every
+    # time; voice metrics only enrich the wording when they already landed.
+    chart_scores = _chart_scores(traits)
     profile = _upsert_ai_profile(
         user,
         letter_instruction,
-        overview if chart_scores else None,
+        overview,
         chart_scores,
     )
     now = datetime.now(UTC)
@@ -661,20 +663,18 @@ def score_answers(
         "(one short sentence from the answers). "
         "tone has formality, warmth, confidence, specificity, and humor as numbers 0-100. "
         "letterInstruction is written as orders to a cover-letter model: how to sound "
-        "like this person, in second person to the writer model, with no mention of scores."
+        "like this person, in second person to the writer model, with no mention of scores. "
+        "overview is two to four sentences about this person, written for them to read. "
+        "Use plain language. Do not include scores. Do not write instructions to a writer model."
     )
     if voice_note:
-        system += (
-            " overview is two to four sentences about this person, written for them to read. "
-            "Use plain language. You may mention how they spoke, using the voice note. "
-            "Do not include scores. Do not write instructions to a writer model."
-        )
+        system += " You may mention how they spoke, using the voice note."
         user_content = json.dumps(
             {"answers": pairs, "voiceNote": voice_note},
             ensure_ascii=False,
         )
     else:
-        user_content = json.dumps(pairs, ensure_ascii=False)
+        user_content = json.dumps({"answers": pairs}, ensure_ascii=False)
     messages = [
         {"role": "system", "content": system},
         {"role": "user", "content": user_content},
@@ -693,10 +693,9 @@ def score_answers(
     if not isinstance(instruction, str) or not instruction.strip():
         raise TrainerError("Could not score this interview", 502)
     overview = None
-    if voice_note:
-        raw_overview = data.get("overview")
-        if isinstance(raw_overview, str) and raw_overview.strip():
-            overview = raw_overview.strip()
+    raw_overview = data.get("overview")
+    if isinstance(raw_overview, str) and raw_overview.strip():
+        overview = raw_overview.strip()
     return traits, instruction.strip(), model, overview
 
 
@@ -716,8 +715,9 @@ def _upsert_ai_profile(
         "name": AI_GENERATED_PROFILE_NAME,
         "description": description,
     }
-    if overview and isinstance(big_five, dict) and big_five:
-        profile["overview"] = overview
+    if isinstance(overview, str) and overview.strip():
+        profile["overview"] = overview.strip()
+    if isinstance(big_five, dict) and big_five:
         profile["traits"] = {"bigFive": big_five}
     replaced = False
     updated: list[dict] = []
@@ -959,6 +959,7 @@ def _voice_note(answers: list) -> Optional[str]:
             ranges.append(float(pitch_range))
         rate = voice.get("wordsPerMinute")
         if isinstance(rate, (int, float)):
+            measured = True
             rates.append(float(rate))
         emotion = voice.get("emotion")
         if isinstance(emotion, str) and emotion.strip():

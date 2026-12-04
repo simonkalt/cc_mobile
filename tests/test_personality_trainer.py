@@ -393,7 +393,11 @@ class PersonalityTrainerTests(unittest.TestCase):
             first["profile"]["description"],
             "Write in a warm, specific voice. Prefer concrete stories over slogans.",
         )
-        self.assertEqual(set(first["profile"]), {"id", "name", "description"})
+        self.assertEqual(
+            first["profile"]["overview"],
+            "You tell specific stories and stay with a problem until it is finished.",
+        )
+        self.assertEqual(first["profile"]["traits"]["bigFive"]["openness"], 80)
         self.assertEqual(first, second)
 
         user = self.cols[USERS_COLLECTION].find_one({"_id": self.user_id})
@@ -401,13 +405,13 @@ class PersonalityTrainerTests(unittest.TestCase):
         ai_profiles = [p for p in profiles if p["id"] == AI_GENERATED_PROFILE_ID]
         self.assertEqual(len(ai_profiles), 1)
         self.assertEqual(ai_profiles[0]["name"], AI_GENERATED_PROFILE_NAME)
+        self.assertEqual(ai_profiles[0]["traits"]["bigFive"]["agreeableness"], 75)
         self.assertEqual(
             user["preferences"]["appSettings"]["last_personality_profile_used"],
             "professional-default",
         )
         self.assertEqual(len(self.cols[ASSESSMENTS_COLLECTION].docs), 1)
         self.assertEqual(len(profiles), 2)
-        self.assertNotIn("overview", ai_profiles[0])
 
     def test_voice_metrics_are_stored_and_survive_a_settings_save(self):
         session = create_session(str(self.user_id))
