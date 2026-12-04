@@ -157,17 +157,12 @@ def verify_password(password: str, hashed_password: str) -> bool:
 
 def normalize_personality_profile(profile: dict) -> dict:
     """
-    Normalize a personality profile to ensure it only contains id, name, description.
-    Returns a dict with only these three fields.
+    Normalize a personality profile to id, name, and description.
+    The AI generated profile also keeps overview and trait scores.
     """
-    if not isinstance(profile, dict):
-        return None
-    
-    return {
-        "id": profile.get("id", ""),
-        "name": profile.get("name", ""),
-        "description": profile.get("description", "")
-    }
+    from app.utils.user_helpers import normalize_personality_profile as normalize
+
+    return normalize(profile)
 
 
 def normalize_personality_profiles(profiles: list) -> list:

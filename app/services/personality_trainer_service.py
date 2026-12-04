@@ -17,7 +17,8 @@ from bson import ObjectId
 
 from app.core.config import settings
 from app.db.mongodb import get_collection
-from app.utils.user_helpers import USERS_COLLECTION
+from app.services.voice_metrics import measure_voice
+from app.utils.user_helpers import USERS_COLLECTION, ai_profile_metric_fields
 
 logger = logging.getLogger(__name__)
 
@@ -95,6 +96,7 @@ def merge_ai_generated_profile(existing: Any, incoming: list) -> list:
         "name": AI_GENERATED_PROFILE_NAME,
         "description": existing_ai.get("description") or "",
     }
+    preserved.update(ai_profile_metric_fields(existing_ai))
     rest = [
         profile
         for profile in incoming
@@ -218,6 +220,26 @@ def get_session(session_id: str, user_id: str) -> dict:
     return _session_out(doc)
 
 
+def find_resumable_session(user_id: str) -> Optional[dict]:
+    """Newest in-progress interview that still has an unanswered question."""
+    docs = list(
+        _collection(SESSIONS_COLLECTION).find(
+            {"userId": user_id, "status": "in_progress"}
+        )
+    )
+    docs.sort(key=lambda doc: _as_utc(doc.get("updatedAt") or doc.get("createdAt")), reverse=True)
+    now = datetime.now(UTC)
+    for doc in docs:
+        expires = doc.get("expiresAt")
+        if isinstance(expires, datetime) and _as_utc(expires) < now:
+            continue
+        session = _session_out(doc)
+        questions = session.get("questions") or []
+        if questions and any(not question.get("answered") for question in questions):
+            return session
+    return None
+
+
 def submit_answer(
     session_id: str,
     user_id: str,
@@ -251,12 +273,20 @@ def submit_answer(
     text = (transcript or "").strip()
     if not text:
         raise TrainerError("No speech was detected in that recording", 400)
+    duration_seconds = float(duration) if duration is not None else None
+    voice = measure_voice(
+        audio_bytes,
+        filename or "answer.wav",
+        text,
+        duration_seconds,
+    )
     answers = [a for a in (doc.get("answers") or []) if a.get("index") != question_index]
     answers.append(
         {
             "index": question_index,
             "transcript": text,
-            "durationSeconds": float(duration) if duration is not None else None,
+            "durationSeconds": duration_seconds,
+            "voice": voice,
         }
     )
     answers.sort(key=lambda item: item.get("index", 0))
@@ -267,7 +297,8 @@ def submit_answer(
     return {
         "index": question_index,
         "transcript": text,
-        "durationSeconds": float(duration) if duration is not None else None,
+        "durationSeconds": duration_seconds,
+        "voice": voice,
     }
 
 
@@ -288,17 +319,38 @@ def complete_session(session_id: str, user_id: str) -> dict:
     user = _load_user(user_id)
     model = _selected_model(user)
     pairs = []
+    score_pairs = []
     for question in questions:
         answer = answers.get(question.get("index")) or {}
-        pairs.append(
+        pair = {
+            "index": question.get("index"),
+            "prompt": question.get("prompt") or "",
+            "transcript": answer.get("transcript") or "",
+        }
+        voice = answer.get("voice")
+        if isinstance(voice, dict):
+            pair["voice"] = voice
+        pairs.append(pair)
+        score_pairs.append(
             {
-                "index": question.get("index"),
-                "prompt": question.get("prompt") or "",
-                "transcript": answer.get("transcript") or "",
+                "index": pair["index"],
+                "prompt": pair["prompt"],
+                "transcript": pair["transcript"],
             }
         )
-    traits, letter_instruction, model_used = score_answers(pairs, model)
-    profile = _upsert_ai_profile(user, letter_instruction)
+    voice_note = _voice_note(list(answers.values()))
+    traits, letter_instruction, model_used, overview = score_answers(
+        score_pairs,
+        model,
+        voice_note,
+    )
+    chart_scores = _chart_scores(traits) if voice_note and overview else None
+    profile = _upsert_ai_profile(
+        user,
+        letter_instruction,
+        overview if chart_scores else None,
+        chart_scores,
+    )
     now = datetime.now(UTC)
     _collection(ASSESSMENTS_COLLECTION).insert_one(
         {
@@ -393,23 +445,36 @@ def chat_completion(model: str, messages: list[dict]) -> str:
     return content or ""
 
 
-def score_answers(pairs: list[dict], model: str) -> tuple[dict, str, str]:
-    payload = json.dumps(pairs, ensure_ascii=False)
+def score_answers(
+    pairs: list[dict],
+    model: str,
+    voice_note: Optional[str] = None,
+) -> tuple[dict, str, str, Optional[str]]:
+    system = (
+        "You score a spoken personality interview for a cover letter. "
+        "Return one JSON object and no other text. "
+        "bigFive has openness, conscientiousness, extraversion, agreeableness, "
+        "and emotionalStability. Each is an object with score (0-100) and evidence "
+        "(one short sentence from the answers). "
+        "tone has formality, warmth, confidence, specificity, and humor as numbers 0-100. "
+        "letterInstruction is written as orders to a cover-letter model: how to sound "
+        "like this person, in second person to the writer model, with no mention of scores."
+    )
+    if voice_note:
+        system += (
+            " overview is two to four sentences about this person, written for them to read. "
+            "Use plain language. You may mention how they spoke, using the voice note. "
+            "Do not include scores. Do not write instructions to a writer model."
+        )
+        user_content = json.dumps(
+            {"answers": pairs, "voiceNote": voice_note},
+            ensure_ascii=False,
+        )
+    else:
+        user_content = json.dumps(pairs, ensure_ascii=False)
     messages = [
-        {
-            "role": "system",
-            "content": (
-                "You score a spoken personality interview for a cover letter. "
-                "Return one JSON object and no other text. "
-                "bigFive has openness, conscientiousness, extraversion, agreeableness, "
-                "and emotionalStability. Each is an object with score (0-100) and evidence "
-                "(one short sentence from the answers). "
-                "tone has formality, warmth, confidence, specificity, and humor as numbers 0-100. "
-                "letterInstruction is written as orders to a cover-letter model: how to sound "
-                "like this person, in second person to the writer model, with no mention of scores."
-            ),
-        },
-        {"role": "user", "content": payload},
+        {"role": "system", "content": system},
+        {"role": "user", "content": user_content},
     ]
     raw = chat_completion(model, messages)
     try:
@@ -424,10 +489,20 @@ def score_answers(pairs: list[dict], model: str) -> tuple[dict, str, str]:
     instruction = data.get("letterInstruction")
     if not isinstance(instruction, str) or not instruction.strip():
         raise TrainerError("Could not score this interview", 502)
-    return traits, instruction.strip(), model
+    overview = None
+    if voice_note:
+        raw_overview = data.get("overview")
+        if isinstance(raw_overview, str) and raw_overview.strip():
+            overview = raw_overview.strip()
+    return traits, instruction.strip(), model, overview
 
 
-def _upsert_ai_profile(user: dict, description: str) -> dict:
+def _upsert_ai_profile(
+    user: dict,
+    description: str,
+    overview: Optional[str] = None,
+    big_five: Optional[dict] = None,
+) -> dict:
     prefs = user.get("preferences") if isinstance(user.get("preferences"), dict) else {}
     app_settings = prefs.get("appSettings") if isinstance(prefs.get("appSettings"), dict) else {}
     profiles = app_settings.get("personalityProfiles")
@@ -438,6 +513,9 @@ def _upsert_ai_profile(user: dict, description: str) -> dict:
         "name": AI_GENERATED_PROFILE_NAME,
         "description": description,
     }
+    if overview and isinstance(big_five, dict) and big_five:
+        profile["overview"] = overview
+        profile["traits"] = {"bigFive": big_five}
     replaced = False
     updated: list[dict] = []
     for item in profiles:
@@ -513,6 +591,12 @@ def _load_session(session_id: str, user_id: str) -> dict:
     if not doc or doc.get("userId") != user_id:
         raise TrainerError("Interview session not found", 404)
     return doc
+
+
+def _as_utc(value: Any) -> datetime:
+    if not isinstance(value, datetime):
+        return datetime.min.replace(tzinfo=UTC)
+    return value if value.tzinfo else value.replace(tzinfo=UTC)
 
 
 def _reject_if_expired(doc: dict) -> None:
@@ -636,6 +720,66 @@ def _normalize_big_five(raw: Any) -> dict:
             score = _clamp_score(item)
         out[key] = {"score": score, "evidence": evidence.strip()}
     return out
+
+
+def _chart_scores(traits: dict) -> dict:
+    big_five = traits.get("bigFive") if isinstance(traits, dict) else None
+    if not isinstance(big_five, dict):
+        return {}
+    scores = {}
+    for key in _BIG_FIVE:
+        item = big_five.get(key)
+        if isinstance(item, dict):
+            scores[key] = _clamp_score(item.get("score"))
+        else:
+            scores[key] = _clamp_score(item)
+    return scores
+
+
+def _voice_note(answers: list) -> Optional[str]:
+    ranges = []
+    means = []
+    rates = []
+    emotions = []
+    measured = False
+    for answer in answers:
+        voice = answer.get("voice") if isinstance(answer, dict) else None
+        if not isinstance(voice, dict):
+            continue
+        pitch_mean = voice.get("pitchHzMean")
+        pitch_range = voice.get("pitchHzRange")
+        if isinstance(pitch_mean, (int, float)) or isinstance(pitch_range, (int, float)):
+            measured = True
+        if isinstance(pitch_mean, (int, float)):
+            means.append(float(pitch_mean))
+        if isinstance(pitch_range, (int, float)):
+            ranges.append(float(pitch_range))
+        rate = voice.get("wordsPerMinute")
+        if isinstance(rate, (int, float)):
+            rates.append(float(rate))
+        emotion = voice.get("emotion")
+        if isinstance(emotion, str) and emotion.strip():
+            measured = True
+            emotions.append(emotion.strip())
+    if not measured:
+        return None
+    parts = []
+    if rates:
+        parts.append(f"average speaking rate {round(sum(rates) / len(rates))} words per minute")
+    if means:
+        parts.append(f"average pitch {round(sum(means) / len(means))} Hz")
+    if ranges:
+        parts.append(f"average pitch range {round(sum(ranges) / len(ranges))} Hz")
+    if emotions:
+        parts.append(f"most common emotion {_most_common(emotions)}")
+    return "; ".join(parts) if parts else "voice metrics were measured"
+
+
+def _most_common(values: list[str]) -> str:
+    counts: dict[str, int] = {}
+    for value in values:
+        counts[value] = counts.get(value, 0) + 1
+    return max(counts, key=counts.get)
 
 
 def _normalize_tone(raw: Any) -> dict:

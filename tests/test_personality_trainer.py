@@ -2,8 +2,14 @@
 from __future__ import annotations
 
 import copy
+import math
+import os
+import struct
+import subprocess
+import tempfile
 import unittest
-from datetime import UTC, datetime
+import wave
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -17,11 +23,15 @@ from app.services.personality_trainer_service import (
     complete_session,
     create_session,
     delete_question,
+    find_resumable_session,
     list_questions,
+    merge_ai_generated_profile,
     seed_questions_if_empty,
     submit_answer,
     update_question,
 )
+from app.services.voice_metrics import measure_inflection, measure_voice, parse_emotion_tag
+from app.utils.user_helpers import normalize_personality_profiles, user_doc_to_response
 from app.services.personality_trainer_service import (
     ASSESSMENTS_COLLECTION,
     QUESTIONS_COLLECTION,
@@ -113,7 +123,8 @@ SCORE_JSON = """
     "specificity": 70,
     "humor": 20
   },
-  "letterInstruction": "Write in a warm, specific voice. Prefer concrete stories over slogans."
+  "letterInstruction": "Write in a warm, specific voice. Prefer concrete stories over slogans.",
+  "overview": "You tell specific stories and stay with a problem until it is finished."
 }
 """
 
@@ -222,6 +233,45 @@ class PersonalityTrainerTests(unittest.TestCase):
                 )
         self.assertIn("too large", caught.exception.detail)
 
+    def test_resumable_session_is_the_unfinished_interview(self):
+        session = create_session(str(self.user_id))
+        found = find_resumable_session(str(self.user_id))
+        self.assertEqual(found["sessionId"], session["sessionId"])
+        self.assertTrue(any(not question["answered"] for question in found["questions"]))
+
+        submit_answer(
+            session["sessionId"],
+            str(self.user_id),
+            session["questions"][0]["index"],
+            b"audio-bytes",
+            "audio/wav",
+            "answer.wav",
+        )
+        partial = find_resumable_session(str(self.user_id))
+        self.assertEqual(partial["sessionId"], session["sessionId"])
+        self.assertTrue(partial["questions"][0]["answered"])
+        self.assertTrue(any(not question["answered"] for question in partial["questions"]))
+
+        for question in session["questions"][1:]:
+            submit_answer(
+                session["sessionId"],
+                str(self.user_id),
+                question["index"],
+                b"audio-bytes",
+                "audio/wav",
+                "answer.wav",
+            )
+        complete_session(session["sessionId"], str(self.user_id))
+        self.assertIsNone(find_resumable_session(str(self.user_id)))
+
+    def test_expired_interview_is_not_resumable(self):
+        session = create_session(str(self.user_id))
+        stored = self.cols[SESSIONS_COLLECTION].find_one(
+            {"_id": ObjectId(session["sessionId"])}
+        )
+        stored["expiresAt"] = datetime.now(UTC) - timedelta(hours=1)
+        self.assertIsNone(find_resumable_session(str(self.user_id)))
+
     def test_overlong_audio_is_rejected_and_not_stored(self):
         session = create_session(str(self.user_id))
         with patch(
@@ -281,6 +331,84 @@ class PersonalityTrainerTests(unittest.TestCase):
         )
         self.assertEqual(len(self.cols[ASSESSMENTS_COLLECTION].docs), 1)
         self.assertEqual(len(profiles), 2)
+        self.assertNotIn("overview", ai_profiles[0])
+
+    def test_voice_metrics_are_stored_and_survive_a_settings_save(self):
+        session = create_session(str(self.user_id))
+        voice = {
+            "pitchHzMean": 180.0,
+            "pitchHzRange": 42.0,
+            "voicedFraction": 0.8,
+            "loudnessRmsMean": 0.05,
+            "loudnessRmsStd": 0.01,
+            "wordsPerMinute": 140.0,
+            "emotion": "NEUTRAL",
+            "emotionModel": "FunAudioLLM/SenseVoiceSmall",
+        }
+        with patch(
+            "app.services.personality_trainer_service.measure_voice",
+            return_value=voice,
+        ):
+            for question in session["questions"]:
+                answer = submit_answer(
+                    session["sessionId"],
+                    str(self.user_id),
+                    question["index"],
+                    b"audio-bytes",
+                    "audio/wav",
+                    "answer.wav",
+                )
+        self.assertEqual(answer["voice"]["emotion"], "NEUTRAL")
+        result = complete_session(session["sessionId"], str(self.user_id))
+        self.assertEqual(
+            result["profile"]["overview"],
+            "You tell specific stories and stay with a problem until it is finished.",
+        )
+        self.assertEqual(result["profile"]["traits"]["bigFive"]["openness"], 80)
+        self.assertEqual(result["profile"]["traits"]["bigFive"]["extraversion"], 40)
+        assessment = self.cols[ASSESSMENTS_COLLECTION].docs[0]
+        self.assertEqual(assessment["transcripts"][0]["voice"]["pitchHzMean"], 180.0)
+
+        user = self.cols[USERS_COLLECTION].find_one({"_id": self.user_id})
+        stored = user["preferences"]["appSettings"]["personalityProfiles"]
+        stripped = [
+            {
+                "id": profile["id"],
+                "name": profile["name"],
+                "description": profile["description"],
+            }
+            for profile in stored
+        ]
+        merged = merge_ai_generated_profile(stored, stripped)
+        ai_profile = next(profile for profile in merged if profile["id"] == AI_GENERATED_PROFILE_ID)
+        self.assertEqual(ai_profile["overview"], result["profile"]["overview"])
+        self.assertEqual(ai_profile["traits"]["bigFive"]["agreeableness"], 75)
+        custom = next(profile for profile in merged if profile["id"] != AI_GENERATED_PROFILE_ID)
+        self.assertNotIn("overview", custom)
+
+        user["name"] = "Person"
+        user["isActive"] = True
+        user["isEmailVerified"] = True
+        user["roles"] = ["user"]
+        user["dateCreated"] = datetime.now(UTC)
+        user["dateUpdated"] = datetime.now(UTC)
+        user["preferences"]["appSettings"]["personalityProfiles"] = merged
+        response = user_doc_to_response(user)
+        returned = response.preferences["appSettings"]["personalityProfiles"]
+        returned_ai = next(profile for profile in returned if profile["id"] == AI_GENERATED_PROFILE_ID)
+        self.assertEqual(returned_ai["traits"]["bigFive"]["emotionalStability"], 60)
+        normalized = normalize_personality_profiles(
+            [
+                {
+                    "id": "custom",
+                    "name": "Custom",
+                    "description": "Plain.",
+                    "overview": "Should not stick.",
+                    "traits": {"bigFive": voice},
+                }
+            ]
+        )
+        self.assertEqual(set(normalized[0]), {"id", "name", "description"})
 
     def test_delete_question(self):
         questions = list_questions()
@@ -288,6 +416,67 @@ class PersonalityTrainerTests(unittest.TestCase):
         remaining = list_questions()
         self.assertEqual(len(remaining), 4)
         self.assertNotIn(questions[0]["id"], [q["id"] for q in remaining])
+
+
+class VoiceMetricTests(unittest.TestCase):
+    def test_sine_wav_reports_pitch_near_the_tone(self):
+        rate = 16000
+        seconds = 1.5
+        freq = 220.0
+        path = tempfile.mktemp(suffix=".wav")
+        try:
+            with wave.open(path, "wb") as handle:
+                handle.setnchannels(1)
+                handle.setsampwidth(2)
+                handle.setframerate(rate)
+                frames = bytearray()
+                for index in range(int(rate * seconds)):
+                    sample = int(12000 * math.sin(2 * math.pi * freq * index / rate))
+                    frames += struct.pack("<h", sample)
+                handle.writeframes(frames)
+            measured = measure_inflection(path)
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+        self.assertAlmostEqual(measured["pitchHzMean"], freq, delta=20)
+        self.assertGreater(measured["voicedFraction"], 0.5)
+        self.assertGreater(measured["loudnessRmsMean"], 0)
+
+    def test_emotion_tag_is_read_from_sensevoice_text(self):
+        self.assertEqual(
+            parse_emotion_tag("<|en|><|HAPPY|><|Speech|>hello there"),
+            "HAPPY",
+        )
+        self.assertIsNone(parse_emotion_tag("hello there"))
+
+    def test_m4a_is_converted_before_measuring(self):
+        def fake_ffmpeg(args, check, capture_output):
+            out = args[-1]
+            rate = 16000
+            with wave.open(out, "wb") as handle:
+                handle.setnchannels(1)
+                handle.setsampwidth(2)
+                handle.setframerate(rate)
+                frames = bytearray()
+                for index in range(rate):
+                    sample = int(12000 * math.sin(2 * math.pi * 220.0 * index / rate))
+                    frames += struct.pack("<h", sample)
+                handle.writeframes(frames)
+            return subprocess.CompletedProcess(args, 0)
+
+        with patch("app.services.voice_metrics.subprocess.run", side_effect=fake_ffmpeg) as run:
+            with patch("app.services.voice_metrics.measure_emotion", return_value="HAPPY"):
+                voice = measure_voice(b"fake-m4a", "answer.m4a", "hello there", 10)
+        self.assertEqual(run.call_args.args[0][0], "ffmpeg")
+        self.assertAlmostEqual(voice["pitchHzMean"], 220.0, delta=20)
+        self.assertEqual(voice["emotion"], "HAPPY")
+        self.assertEqual(voice["emotionModel"], "FunAudioLLM/SenseVoiceSmall")
+
+    def test_unreadable_audio_still_returns_speaking_rate(self):
+        voice = measure_voice(b"not-audio", "answer.wav", "hello there", 10)
+        self.assertIsNone(voice["pitchHzMean"])
+        self.assertIsNone(voice["emotion"])
+        self.assertEqual(voice["wordsPerMinute"], 12.0)
 
 
 if __name__ == "__main__":

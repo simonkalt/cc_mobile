@@ -30,10 +30,48 @@ def compute_total_generations(llm_counts) -> int:
     return total
 
 
+_AI_GENERATED_PROFILE_ID = "ai-generated-profile"
+_BIG_FIVE_KEYS = (
+    "openness",
+    "conscientiousness",
+    "extraversion",
+    "agreeableness",
+    "emotionalStability",
+)
+
+
+def ai_profile_metric_fields(profile: dict) -> dict:
+    """Overview and Big Five scores stored on the AI generated profile."""
+    if not isinstance(profile, dict) or profile.get("id") != _AI_GENERATED_PROFILE_ID:
+        return {}
+    extra = {}
+    overview = profile.get("overview")
+    if isinstance(overview, str) and overview.strip():
+        extra["overview"] = overview.strip()
+    traits = profile.get("traits")
+    big_five = traits.get("bigFive") if isinstance(traits, dict) else None
+    if isinstance(big_five, dict):
+        scores = {}
+        for key in _BIG_FIVE_KEYS:
+            raw = big_five.get(key)
+            if isinstance(raw, dict):
+                raw = raw.get("score")
+            try:
+                number = float(raw)
+            except (TypeError, ValueError):
+                continue
+            if number != number:
+                continue
+            scores[key] = max(0, min(100, int(round(number))))
+        if len(scores) == len(_BIG_FIVE_KEYS):
+            extra["traits"] = {"bigFive": scores}
+    return extra
+
+
 def normalize_personality_profile(profile: dict) -> Optional[dict]:
     """
-    Normalize a personality profile to ensure it only contains id, name, description.
-    Returns a dict with only these three fields.
+    Normalize a personality profile to id, name, and description.
+    The AI generated profile also keeps overview and trait scores.
     
     Args:
         profile: Personality profile dictionary
@@ -52,16 +90,19 @@ def normalize_personality_profile(profile: dict) -> Optional[dict]:
     if not profile_id or not profile_name:
         logger.debug(f"Profile missing required fields - id: {bool(profile_id)}, name: {bool(profile_name)}, profile keys: {list(profile.keys())}")
     
-    return {
+    normalized = {
         "id": profile_id,
         "name": profile_name,
         "description": profile.get("description", "")
     }
+    normalized.update(ai_profile_metric_fields(profile))
+    return normalized
 
 
 def normalize_personality_profiles(profiles: list) -> List[dict]:
     """
-    Normalize a list of personality profiles to ensure each only contains id, name, description.
+    Normalize personality profiles to id, name, and description.
+    The AI generated profile also keeps overview and trait scores.
     Filters out invalid profiles.
     
     Args:

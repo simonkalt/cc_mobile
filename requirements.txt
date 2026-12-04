@@ -38,3 +38,9 @@ stripe>=7.0.0
 app-store-server-library>=2.0.0
 python-jose[cryptography]
 passlib[bcrypt]
+# Personality interview voice metrics. The Dockerfile installs the CPU torch
+# wheel before this file so funasr does not pull a CUDA build.
+librosa>=0.10.2
+soundfile>=0.12.1
+numpy>=1.24.0
+funasr>=1.1.0

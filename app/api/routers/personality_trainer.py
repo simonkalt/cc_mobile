@@ -7,6 +7,7 @@ from app.services.personality_trainer_service import (
     TrainerError,
     complete_session,
     create_session,
+    find_resumable_session,
     get_session,
     submit_answer,
 )
@@ -24,6 +25,11 @@ def _call(func, *args, **kwargs):
 @router.post("/sessions")
 def start_session(user: UserResponse = Depends(get_current_user)):
     return _call(create_session, user.id)
+
+
+@router.get("/sessions/current")
+def read_current_session(user: UserResponse = Depends(get_current_user)):
+    return {"session": find_resumable_session(user.id)}
 
 
 @router.get("/sessions/{session_id}")

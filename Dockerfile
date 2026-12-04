@@ -23,6 +23,8 @@ RUN apt-get update && apt-get install -y \
     libpq-dev \
     curl \
     git \
+    ffmpeg \
+    libsndfile1 \
     libcairo2 \
     libpango-1.0-0 \
     libpangoft2-1.0-0 \
@@ -37,8 +39,9 @@ RUN pip install --upgrade pip
 # Copy dependency list first so Docker caching works
 COPY requirements.txt /tmp/requirements.txt
 
-# Install Python dependencies
-RUN pip install --no-cache-dir -r /tmp/requirements.txt
+# CPU torch first so funasr does not install a CUDA wheel from PyPI.
+RUN pip install --no-cache-dir torch --index-url https://download.pytorch.org/whl/cpu \
+ && pip install --no-cache-dir --upgrade-strategy only-if-needed -r /tmp/requirements.txt
 
 # Copy the rest of the application
 COPY . /app
