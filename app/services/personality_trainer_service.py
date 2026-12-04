@@ -8,6 +8,7 @@ from __future__ import annotations
 import io
 import json
 import logging
+import multiprocessing
 import os
 import re
 from datetime import UTC, datetime, timedelta
@@ -16,7 +17,7 @@ from typing import Any, Optional
 from bson import ObjectId
 
 from app.core.config import settings
-from app.db.mongodb import get_collection
+from app.db.mongodb import close_mongodb_connection, connect_to_mongodb, get_collection
 from app.services.voice_metrics import (
     EMOTION_MODEL,
     empty_voice,
@@ -227,7 +228,13 @@ def get_session(session_id: str, user_id: str) -> dict:
 
 
 def find_resumable_session(user_id: str) -> Optional[dict]:
-    """Newest in-progress interview that still has an unanswered question."""
+    """Newest in-progress interview, even when every question is answered.
+
+    A fully answered session can still be unfinished if the completion call
+    failed (for example the service restarted mid-request). Resuming it lets
+    the client retry completion instead of making the user re-record answers
+    that are already stored.
+    """
     docs = list(
         _collection(SESSIONS_COLLECTION).find(
             {"userId": user_id, "status": "in_progress"}
@@ -240,8 +247,7 @@ def find_resumable_session(user_id: str) -> Optional[dict]:
         if isinstance(expires, datetime) and _as_utc(expires) < now:
             continue
         session = _session_out(doc)
-        questions = session.get("questions") or []
-        if questions and any(not question.get("answered") for question in questions):
+        if session.get("questions"):
             return session
     return None
 
@@ -310,6 +316,10 @@ def submit_answer(
     }
 
 
+def _voice_analysis_enabled() -> bool:
+    return (settings.PERSONALITY_TRAINER_VOICE_ANALYSIS or "1").strip() != "0"
+
+
 def analyze_answer_voice(
     session_id: str,
     user_id: str,
@@ -319,12 +329,73 @@ def analyze_answer_voice(
     expected_transcript: str,
     duration_seconds: Optional[float],
 ) -> None:
-    """Measure an accepted answer after its HTTP response has been sent."""
+    """Hand an accepted answer to a child process for voice measurement.
+
+    The HTTP response has already been sent. Running librosa/torch inside the
+    web process let a memory spike restart the whole service (every request
+    then failed with 502 while it came back). In a child process the same
+    spike at worst kills the child, and the interview flow is unaffected.
+    """
+    if not _voice_analysis_enabled():
+        logger.info(
+            "Personality trainer voice analysis disabled: session=%s question=%s",
+            session_id,
+            question_index,
+        )
+        return
+    _spawn_voice_analysis(
+        _run_answer_voice_analysis,
+        session_id,
+        user_id,
+        question_index,
+        audio_bytes,
+        filename,
+        expected_transcript,
+        duration_seconds,
+    )
+
+
+def _spawn_voice_analysis(target, *args) -> None:
+    """Start the analysis in a fresh interpreter; never run it in-process."""
+    try:
+        # "spawn" (not "fork") so the child imports cleanly and opens its own
+        # Mongo connection instead of sharing the parent's pymongo socket.
+        context = multiprocessing.get_context("spawn")
+        process = context.Process(target=target, args=args, daemon=True)
+        process.start()
+        logger.info("Personality trainer voice analysis spawned: pid=%s", process.pid)
+    except Exception:
+        # In-process fallback would risk another restart of the web service.
+        # The transcript is already stored, so skipping is safe.
+        logger.warning(
+            "Personality trainer voice analysis could not be spawned; skipping",
+            exc_info=True,
+        )
+
+
+def _run_answer_voice_analysis(
+    session_id: str,
+    user_id: str,
+    question_index: int,
+    audio_bytes: bytes,
+    filename: str,
+    expected_transcript: str,
+    duration_seconds: Optional[float],
+) -> None:
+    """Child-process body: measure one accepted answer, then exit."""
     logger.info(
         "Personality trainer voice analysis started: session=%s question=%s",
         session_id,
         question_index,
     )
+    try:
+        connect_to_mongodb()
+    except Exception:
+        logger.warning(
+            "Personality trainer voice analysis could not connect to MongoDB",
+            exc_info=True,
+        )
+        return
     try:
         voice = measure_inflection_voice(
             audio_bytes,
@@ -378,6 +449,8 @@ def analyze_answer_voice(
             session_id,
             question_index,
         )
+    finally:
+        close_mongodb_connection()
 
 
 def _store_answer_voice(

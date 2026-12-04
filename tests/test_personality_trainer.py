@@ -20,6 +20,7 @@ from app.services.personality_trainer_service import (
     AI_GENERATED_PROFILE_NAME,
     SEED_QUESTIONS,
     TrainerError,
+    _run_answer_voice_analysis,
     analyze_answer_voice,
     complete_session,
     create_session,
@@ -262,8 +263,82 @@ class PersonalityTrainerTests(unittest.TestCase):
                 "audio/wav",
                 "answer.wav",
             )
+        # All answers stored but completion never landed (e.g. the 502 after
+        # "Saving your profile..."). The interview must still be resumable so
+        # the client can retry completion instead of re-recording.
+        unfinished = find_resumable_session(str(self.user_id))
+        self.assertIsNotNone(unfinished)
+        self.assertEqual(unfinished["sessionId"], session["sessionId"])
+        self.assertTrue(all(q["answered"] for q in unfinished["questions"]))
+
         complete_session(session["sessionId"], str(self.user_id))
         self.assertIsNone(find_resumable_session(str(self.user_id)))
+
+    def test_voice_analysis_spawns_a_child_process(self):
+        session = create_session(str(self.user_id))
+        answer = submit_answer(
+            session["sessionId"],
+            str(self.user_id),
+            session["questions"][0]["index"],
+            b"audio-bytes",
+            "audio/wav",
+            "answer.wav",
+        )
+        with (
+            patch(
+                "app.services.personality_trainer_service._spawn_voice_analysis",
+            ) as spawn,
+            patch(
+                "app.services.personality_trainer_service.measure_inflection_voice",
+            ) as measure_inflection,
+            patch(
+                "app.services.personality_trainer_service.measure_emotion_audio",
+            ) as measure_emotion,
+        ):
+            analyze_answer_voice(
+                session["sessionId"],
+                str(self.user_id),
+                session["questions"][0]["index"],
+                b"audio-bytes",
+                "answer.wav",
+                answer["transcript"],
+                answer["durationSeconds"],
+            )
+        # The web process never measures audio itself; the child does.
+        spawn.assert_called_once()
+        self.assertEqual(spawn.call_args.args[0], _run_answer_voice_analysis)
+        measure_inflection.assert_not_called()
+        measure_emotion.assert_not_called()
+
+    def test_voice_analysis_flag_off_skips_spawn(self):
+        session = create_session(str(self.user_id))
+        answer = submit_answer(
+            session["sessionId"],
+            str(self.user_id),
+            session["questions"][0]["index"],
+            b"audio-bytes",
+            "audio/wav",
+            "answer.wav",
+        )
+        with (
+            patch(
+                "app.services.personality_trainer_service.settings.PERSONALITY_TRAINER_VOICE_ANALYSIS",
+                "0",
+            ),
+            patch(
+                "app.services.personality_trainer_service._spawn_voice_analysis",
+            ) as spawn,
+        ):
+            analyze_answer_voice(
+                session["sessionId"],
+                str(self.user_id),
+                session["questions"][0]["index"],
+                b"audio-bytes",
+                "answer.wav",
+                answer["transcript"],
+                answer["durationSeconds"],
+            )
+        spawn.assert_not_called()
 
     def test_expired_interview_is_not_resumable(self):
         session = create_session(str(self.user_id))
@@ -349,6 +424,10 @@ class PersonalityTrainerTests(unittest.TestCase):
         inflection = dict(voice)
         inflection["emotion"] = None
         inflection["emotionModel"] = None
+        # Analysis now runs in a child process. Run the child body inline so
+        # the test can observe the stored metrics without a real spawn or a
+        # real Mongo connection.
+        run_in_process = lambda _target, *args: _run_answer_voice_analysis(*args)
         with (
             patch(
                 "app.services.personality_trainer_service.measure_inflection_voice",
@@ -358,6 +437,16 @@ class PersonalityTrainerTests(unittest.TestCase):
                 "app.services.personality_trainer_service.measure_emotion_audio",
                 return_value="NEUTRAL",
             ) as measure_emotion,
+            patch(
+                "app.services.personality_trainer_service._spawn_voice_analysis",
+                side_effect=run_in_process,
+            ),
+            patch(
+                "app.services.personality_trainer_service.connect_to_mongodb",
+            ),
+            patch(
+                "app.services.personality_trainer_service.close_mongodb_connection",
+            ),
         ):
             for question in session["questions"]:
                 inflection_calls_before_submit = measure_inflection.call_count

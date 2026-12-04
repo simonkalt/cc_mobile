@@ -229,6 +229,15 @@ class Settings:
     PERSONALITY_TRAINER_MAX_BYTES: int = int(
         os.getenv("PERSONALITY_TRAINER_MAX_BYTES", str(16 * 1024 * 1024))
     )
+    # Voice analysis runs in a child process so torch/librosa memory can never
+    # take the web process (and every other request) down with it. Set either
+    # flag to "0" to skip that step entirely.
+    PERSONALITY_TRAINER_VOICE_ANALYSIS: str = (
+        os.getenv("PERSONALITY_TRAINER_VOICE_ANALYSIS") or "1"
+    ).strip()
+    PERSONALITY_TRAINER_EMOTION_MODEL: str = (
+        os.getenv("PERSONALITY_TRAINER_EMOTION_MODEL") or "1"
+    ).strip()
     ANTHROPIC_API_KEY: Optional[str] = os.getenv("ANTHROPIC_API_KEY")
     GOOGLE_API_KEY: Optional[str] = os.getenv("GOOGLE_API_KEY")
     GEMINI_API_KEY: Optional[str] = os.getenv("GEMINI_API_KEY")

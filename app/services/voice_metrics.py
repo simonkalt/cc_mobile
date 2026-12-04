@@ -15,6 +15,8 @@ import threading
 from contextlib import contextmanager
 from typing import Optional
 
+from app.core.config import settings
+
 logger = logging.getLogger(__name__)
 
 EMOTION_MODEL = "FunAudioLLM/SenseVoiceSmall"
@@ -88,6 +90,8 @@ def measure_inflection_voice(
 
 def measure_emotion_audio(audio_bytes: bytes, filename: str) -> Optional[str]:
     """Recognize emotion separately because model loading can be slow."""
+    if (settings.PERSONALITY_TRAINER_EMOTION_MODEL or "1").strip() == "0":
+        return None
     if not audio_bytes:
         return None
     with _decoded_audio(audio_bytes, filename) as analysis_path:
@@ -197,8 +201,13 @@ def _load_sensevoice():
         if _sensevoice_model is not None:
             return _sensevoice_model
         try:
+            import torch
             from funasr import AutoModel
 
+            # One thread keeps the model from racing the request handlers for
+            # CPU and inflating peak memory on small instances.
+            torch.set_num_threads(1)
+            torch.set_num_interop_threads(1)
             logger.info("Loading SenseVoice emotion model")
             _sensevoice_model = AutoModel(
                 model=_SENSEVOICE_MODEL_ID,
