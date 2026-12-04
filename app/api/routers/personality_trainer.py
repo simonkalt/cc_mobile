@@ -1,10 +1,12 @@
 """Authenticated personality trainer interview routes."""
-from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
+from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, UploadFile
+from fastapi.concurrency import run_in_threadpool
 
 from app.core.auth import get_current_user
 from app.models.user import UserResponse
 from app.services.personality_trainer_service import (
     TrainerError,
+    analyze_answer_voice,
     complete_session,
     create_session,
     find_resumable_session,
@@ -40,20 +42,34 @@ def read_session(session_id: str, user: UserResponse = Depends(get_current_user)
 @router.post("/sessions/{session_id}/answers")
 async def answer_question(
     session_id: str,
+    background_tasks: BackgroundTasks,
     questionIndex: int = Form(...),
     file: UploadFile = File(...),
     user: UserResponse = Depends(get_current_user),
 ):
     audio = await file.read()
-    return _call(
+    filename = file.filename or "answer.wav"
+    answer = await run_in_threadpool(
+        _call,
         submit_answer,
         session_id,
         user.id,
         questionIndex,
         audio,
         file.content_type or "",
-        file.filename or "answer.wav",
+        filename,
     )
+    background_tasks.add_task(
+        analyze_answer_voice,
+        session_id,
+        user.id,
+        questionIndex,
+        audio,
+        filename,
+        answer.get("transcript") or "",
+        answer.get("durationSeconds"),
+    )
+    return answer
 
 
 @router.post("/sessions/{session_id}/complete")

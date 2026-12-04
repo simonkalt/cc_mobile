@@ -20,6 +20,7 @@ from app.services.personality_trainer_service import (
     AI_GENERATED_PROFILE_NAME,
     SEED_QUESTIONS,
     TrainerError,
+    analyze_answer_voice,
     complete_session,
     create_session,
     delete_question,
@@ -345,11 +346,22 @@ class PersonalityTrainerTests(unittest.TestCase):
             "emotion": "NEUTRAL",
             "emotionModel": "FunAudioLLM/SenseVoiceSmall",
         }
-        with patch(
-            "app.services.personality_trainer_service.measure_voice",
-            return_value=voice,
+        inflection = dict(voice)
+        inflection["emotion"] = None
+        inflection["emotionModel"] = None
+        with (
+            patch(
+                "app.services.personality_trainer_service.measure_inflection_voice",
+                return_value=inflection,
+            ) as measure_inflection,
+            patch(
+                "app.services.personality_trainer_service.measure_emotion_audio",
+                return_value="NEUTRAL",
+            ) as measure_emotion,
         ):
             for question in session["questions"]:
+                inflection_calls_before_submit = measure_inflection.call_count
+                emotion_calls_before_submit = measure_emotion.call_count
                 answer = submit_answer(
                     session["sessionId"],
                     str(self.user_id),
@@ -358,7 +370,25 @@ class PersonalityTrainerTests(unittest.TestCase):
                     "audio/wav",
                     "answer.wav",
                 )
-        self.assertEqual(answer["voice"]["emotion"], "NEUTRAL")
+                # The response does not wait for local model loading/inference.
+                self.assertEqual(
+                    measure_inflection.call_count,
+                    inflection_calls_before_submit,
+                )
+                self.assertEqual(
+                    measure_emotion.call_count,
+                    emotion_calls_before_submit,
+                )
+                self.assertIsNone(answer["voice"]["emotion"])
+                analyze_answer_voice(
+                    session["sessionId"],
+                    str(self.user_id),
+                    question["index"],
+                    b"audio-bytes",
+                    "answer.wav",
+                    answer["transcript"],
+                    answer["durationSeconds"],
+                )
         result = complete_session(session["sessionId"], str(self.user_id))
         self.assertEqual(
             result["profile"]["overview"],

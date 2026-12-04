@@ -17,7 +17,13 @@ from bson import ObjectId
 
 from app.core.config import settings
 from app.db.mongodb import get_collection
-from app.services.voice_metrics import measure_voice
+from app.services.voice_metrics import (
+    EMOTION_MODEL,
+    empty_voice,
+    measure_emotion_audio,
+    measure_inflection_voice,
+    words_per_minute,
+)
 from app.utils.user_helpers import USERS_COLLECTION, ai_profile_metric_fields
 
 logger = logging.getLogger(__name__)
@@ -267,6 +273,12 @@ def submit_answer(
         raise TrainerError("Audio file is too large", 400)
     normalized_type = _normalize_audio_type(content_type, filename)
     transcript, duration = transcribe_audio(audio_bytes, filename or "answer.wav", normalized_type)
+    logger.info(
+        "Personality trainer transcription finished: session=%s question=%s duration=%s",
+        session_id,
+        question_index,
+        duration,
+    )
     max_seconds = float(settings.PERSONALITY_TRAINER_MAX_SECONDS or 120)
     if duration is not None and float(duration) > max_seconds + _DURATION_GRACE_SECONDS:
         raise TrainerError("Recording is longer than 2 minutes", 400)
@@ -274,12 +286,8 @@ def submit_answer(
     if not text:
         raise TrainerError("No speech was detected in that recording", 400)
     duration_seconds = float(duration) if duration is not None else None
-    voice = measure_voice(
-        audio_bytes,
-        filename or "answer.wav",
-        text,
-        duration_seconds,
-    )
+    voice = empty_voice()
+    voice["wordsPerMinute"] = words_per_minute(text, duration_seconds)
     answers = [a for a in (doc.get("answers") or []) if a.get("index") != question_index]
     answers.append(
         {
@@ -300,6 +308,128 @@ def submit_answer(
         "durationSeconds": duration_seconds,
         "voice": voice,
     }
+
+
+def analyze_answer_voice(
+    session_id: str,
+    user_id: str,
+    question_index: int,
+    audio_bytes: bytes,
+    filename: str,
+    expected_transcript: str,
+    duration_seconds: Optional[float],
+) -> None:
+    """Measure an accepted answer after its HTTP response has been sent."""
+    logger.info(
+        "Personality trainer voice analysis started: session=%s question=%s",
+        session_id,
+        question_index,
+    )
+    try:
+        voice = measure_inflection_voice(
+            audio_bytes,
+            filename or "answer.wav",
+            expected_transcript,
+            duration_seconds,
+        )
+        if not _store_answer_voice(
+            session_id,
+            user_id,
+            question_index,
+            expected_transcript,
+            voice,
+        ):
+            logger.info(
+                "Personality trainer voice analysis discarded after answer changed: "
+                "session=%s question=%s",
+                session_id,
+                question_index,
+            )
+            return
+        logger.info(
+            "Personality trainer inflection analysis finished: session=%s question=%s",
+            session_id,
+            question_index,
+        )
+
+        emotion = measure_emotion_audio(audio_bytes, filename or "answer.wav")
+        if emotion:
+            voice["emotion"] = emotion
+            voice["emotionModel"] = EMOTION_MODEL
+            _store_answer_voice(
+                session_id,
+                user_id,
+                question_index,
+                expected_transcript,
+                voice,
+            )
+        logger.info(
+            "Personality trainer voice analysis finished: session=%s question=%s "
+            "emotion=%s",
+            session_id,
+            question_index,
+            voice.get("emotion"),
+        )
+    except Exception:
+        # Voice analysis is supplemental. A model/download/decode failure must
+        # never put the accepted transcript back into a loading state.
+        logger.exception(
+            "Personality trainer background voice analysis failed: session=%s question=%s",
+            session_id,
+            question_index,
+        )
+
+
+def _store_answer_voice(
+    session_id: str,
+    user_id: str,
+    question_index: int,
+    expected_transcript: str,
+    voice: dict,
+) -> bool:
+    """Persist current metrics without overwriting a later redo of the answer."""
+    doc = _load_session(session_id, user_id)
+    answers = list(doc.get("answers") or [])
+    changed = False
+    for answer in answers:
+        if (
+            isinstance(answer, dict)
+            and answer.get("index") == question_index
+            and answer.get("transcript") == expected_transcript
+        ):
+            answer["voice"] = dict(voice)
+            changed = True
+            break
+    if not changed:
+        return False
+    _collection(SESSIONS_COLLECTION).update_one(
+        {"_id": doc["_id"]},
+        {"$set": {"answers": answers, "updatedAt": datetime.now(UTC)}},
+    )
+
+    # Completion may have happened while the model was loading. Keep the
+    # durable assessment in sync when it already exists.
+    assessment = _collection(ASSESSMENTS_COLLECTION).find_one(
+        {"sessionId": session_id, "userId": user_id}
+    )
+    if assessment:
+        transcripts = list(assessment.get("transcripts") or [])
+        assessment_changed = False
+        for item in transcripts:
+            if (
+                isinstance(item, dict)
+                and item.get("index") == question_index
+                and item.get("transcript") == expected_transcript
+            ):
+                item["voice"] = dict(voice)
+                assessment_changed = True
+                break
+        if assessment_changed:
+            _collection(ASSESSMENTS_COLLECTION).update_one(
+                {"_id": assessment["_id"]},
+                {"$set": {"transcripts": transcripts}},
+            )
+    return True
 
 
 def complete_session(session_id: str, user_id: str) -> dict:

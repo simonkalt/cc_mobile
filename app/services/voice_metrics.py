@@ -11,6 +11,8 @@ import os
 import re
 import subprocess
 import tempfile
+import threading
+from contextlib import contextmanager
 from typing import Optional
 
 logger = logging.getLogger(__name__)
@@ -29,6 +31,7 @@ EMOTION_TAGS = (
 _SENSEVOICE_MODEL_ID = "iic/SenseVoiceSmall"
 _sensevoice_model = None
 _sensevoice_unavailable = False
+_sensevoice_load_lock = threading.Lock()
 
 
 def empty_voice() -> dict:
@@ -51,10 +54,52 @@ def measure_voice(
     duration_seconds: Optional[float],
 ) -> dict:
     """Measure one answer. Decode or model failures leave those fields null."""
+    voice = measure_inflection_voice(
+        audio_bytes,
+        filename,
+        transcript,
+        duration_seconds,
+    )
+    emotion = measure_emotion_audio(audio_bytes, filename)
+    if emotion:
+        voice["emotion"] = emotion
+        voice["emotionModel"] = EMOTION_MODEL
+    return voice
+
+
+def measure_inflection_voice(
+    audio_bytes: bytes,
+    filename: str,
+    transcript: str,
+    duration_seconds: Optional[float],
+) -> dict:
+    """Measure fast acoustic metrics without loading the emotion model."""
     voice = empty_voice()
     voice["wordsPerMinute"] = words_per_minute(transcript, duration_seconds)
     if not audio_bytes:
         return voice
+    with _decoded_audio(audio_bytes, filename) as analysis_path:
+        try:
+            voice.update(measure_inflection(analysis_path))
+        except Exception as exc:
+            logger.warning("Voice inflection measurement failed: %s", exc)
+    return voice
+
+
+def measure_emotion_audio(audio_bytes: bytes, filename: str) -> Optional[str]:
+    """Recognize emotion separately because model loading can be slow."""
+    if not audio_bytes:
+        return None
+    with _decoded_audio(audio_bytes, filename) as analysis_path:
+        try:
+            return measure_emotion(analysis_path)
+        except Exception as exc:
+            logger.warning("Voice emotion measurement failed: %s", exc)
+            return None
+
+
+@contextmanager
+def _decoded_audio(audio_bytes: bytes, filename: str):
     path = _write_temp(audio_bytes, filename)
     analysis_path = path
     converted = None
@@ -63,18 +108,7 @@ def measure_voice(
             converted = _ffmpeg_to_wav(path)
             if converted:
                 analysis_path = converted
-        try:
-            voice.update(measure_inflection(analysis_path))
-        except Exception as exc:
-            logger.warning("Voice inflection measurement failed: %s", exc)
-        try:
-            emotion = measure_emotion(analysis_path)
-        except Exception as exc:
-            logger.warning("Voice emotion measurement failed: %s", exc)
-            emotion = None
-        if emotion:
-            voice["emotion"] = emotion
-            voice["emotionModel"] = EMOTION_MODEL
+        yield analysis_path
     finally:
         for temp_path in (path, converted):
             if not temp_path:
@@ -83,7 +117,6 @@ def measure_voice(
                 os.remove(temp_path)
             except OSError:
                 pass
-    return voice
 
 
 def measure_inflection(path: str) -> dict:
@@ -158,24 +191,31 @@ def _load_sensevoice():
         return None
     if _sensevoice_model is not None:
         return _sensevoice_model
-    try:
-        from funasr import AutoModel
+    with _sensevoice_load_lock:
+        if _sensevoice_unavailable:
+            return None
+        if _sensevoice_model is not None:
+            return _sensevoice_model
+        try:
+            from funasr import AutoModel
 
-        _sensevoice_model = AutoModel(
-            model=_SENSEVOICE_MODEL_ID,
-            trust_remote_code=True,
-            device="cpu",
-            disable_update=True,
-        )
-    except ImportError:
-        logger.warning("SenseVoice is not installed")
-        _sensevoice_unavailable = True
-        return None
-    except Exception:
-        logger.warning("SenseVoice could not be loaded", exc_info=True)
-        _sensevoice_unavailable = True
-        return None
-    return _sensevoice_model
+            logger.info("Loading SenseVoice emotion model")
+            _sensevoice_model = AutoModel(
+                model=_SENSEVOICE_MODEL_ID,
+                trust_remote_code=True,
+                device="cpu",
+                disable_update=True,
+            )
+            logger.info("SenseVoice emotion model loaded")
+        except ImportError:
+            logger.warning("SenseVoice is not installed")
+            _sensevoice_unavailable = True
+            return None
+        except Exception:
+            logger.warning("SenseVoice could not be loaded", exc_info=True)
+            _sensevoice_unavailable = True
+            return None
+        return _sensevoice_model
 
 
 def _result_text(result) -> str:
