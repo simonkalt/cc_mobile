@@ -219,6 +219,15 @@ class Settings:
     
     # API Keys
     OPENAI_API_KEY: Optional[str] = os.getenv("OPENAI_API_KEY")
+    PERSONALITY_TRAINER_TRANSCRIBE_MODEL: str = (
+        os.getenv("PERSONALITY_TRAINER_TRANSCRIBE_MODEL") or "whisper-1"
+    ).strip()
+    PERSONALITY_TRAINER_MAX_SECONDS: float = float(
+        os.getenv("PERSONALITY_TRAINER_MAX_SECONDS", "120")
+    )
+    PERSONALITY_TRAINER_MAX_BYTES: int = int(
+        os.getenv("PERSONALITY_TRAINER_MAX_BYTES", str(8 * 1024 * 1024))
+    )
     ANTHROPIC_API_KEY: Optional[str] = os.getenv("ANTHROPIC_API_KEY")
     GOOGLE_API_KEY: Optional[str] = os.getenv("GOOGLE_API_KEY")
     GEMINI_API_KEY: Optional[str] = os.getenv("GEMINI_API_KEY")

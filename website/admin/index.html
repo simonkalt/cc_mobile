@@ -112,6 +112,9 @@
             <button type="button" class="admin-tab"
                     :class="{ active: $store.auth.section === 'articles' }"
                     @click="$store.auth.switchSection('articles')">Articles</button>
+            <button type="button" class="admin-tab"
+                    :class="{ active: $store.auth.section === 'questions' }"
+                    @click="$store.auth.switchSection('questions')">Questions</button>
           </div>
         </div>
         <div class="admin-header-actions">
@@ -296,6 +299,73 @@
             <button @click="$store.articles.prevPage()" :disabled="$store.articles.page <= 1">&laquo; Prev</button>
             <span x-text="$store.articles.rangeText"></span>
             <button @click="$store.articles.nextPage()" :disabled="$store.articles.page >= $store.articles.pages">Next &raquo;</button>
+          </div>
+        </div>
+      </template>
+
+      <!-- Personality trainer questions -->
+      <template x-if="$store.auth.section === 'questions'">
+        <div class="card card-full">
+          <div class="toolbar">
+            <button class="btn btn-secondary btn-sm" @click="$store.trainerQuestions.load()"
+                    :disabled="$store.trainerQuestions.loading">Refresh</button>
+            <button class="btn btn-primary btn-sm" @click="$store.trainerQuestions.startCreate()">New Question</button>
+          </div>
+
+          <div x-show="$store.trainerQuestions.error" style="color:#b00020; padding:8px 0" x-text="$store.trainerQuestions.error"></div>
+
+          <form x-show="$store.trainerQuestions.editingId" class="question-editor" @submit.prevent="$store.trainerQuestions.save()">
+            <label>
+              Prompt
+              <textarea class="question-prompt" x-model="$store.trainerQuestions.form.prompt" required></textarea>
+            </label>
+            <label>
+              Order
+              <input type="number" min="1" x-model="$store.trainerQuestions.form.sortOrder" />
+            </label>
+            <label class="question-active">
+              <input type="checkbox" x-model="$store.trainerQuestions.form.active" />
+              Active
+            </label>
+            <div class="question-editor-actions">
+              <button type="submit" class="btn btn-primary btn-sm" :disabled="$store.trainerQuestions.saving">Save</button>
+              <button type="button" class="btn btn-secondary btn-sm" @click="$store.trainerQuestions.cancel()">Cancel</button>
+            </div>
+          </form>
+
+          <div x-show="$store.trainerQuestions.loading" style="text-align:center; padding:30px">
+            <span class="spinner" style="width:28px; height:28px"></span>
+          </div>
+
+          <div class="table-wrapper" x-show="!$store.trainerQuestions.loading">
+            <table class="admin-table">
+              <thead>
+                <tr>
+                  <th>Order</th>
+                  <th>Prompt</th>
+                  <th>Active</th>
+                  <th>Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                <template x-for="q in $store.trainerQuestions.items" :key="q.id">
+                  <tr>
+                    <td x-text="q.sortOrder"></td>
+                    <td x-text="q.prompt"></td>
+                    <td x-text="q.active ? 'Yes' : 'No'"></td>
+                    <td>
+                      <div class="actions-cell">
+                        <button class="btn btn-secondary btn-sm" @click="$store.trainerQuestions.startEdit(q)">Edit</button>
+                        <button class="btn btn-secondary btn-sm" @click="$store.trainerQuestions.remove(q.id)">Delete</button>
+                      </div>
+                    </td>
+                  </tr>
+                </template>
+                <template x-if="$store.trainerQuestions.items.length === 0 && !$store.trainerQuestions.loading">
+                  <tr><td colspan="4" style="text-align:center; padding:40px; color:#999">No questions yet</td></tr>
+                </template>
+              </tbody>
+            </table>
           </div>
         </div>
       </template>

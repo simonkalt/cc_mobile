@@ -211,6 +211,22 @@ def _get_cached_user_profile(
     return None
 
 
+def invalidate_user_profile_cache(
+    *, user_id: Optional[str] = None, user_email: Optional[str] = None
+) -> None:
+    """Drop the cached user profile so a new personality profile is visible immediately."""
+    keys = []
+    if user_id:
+        keys.append(_resolve_user_profile_cache_key(user_id, None))
+    if user_email:
+        keys.append(_resolve_user_profile_cache_key(None, user_email))
+    for key in keys:
+        if not key:
+            continue
+        _redis_delete(f"cache:{key}")
+        _local_user_profile_cache.pop(key, None)
+
+
 def _set_cached_user_profile(
     *, user_id: Optional[str], user_email: Optional[str], payload: Dict[str, Any]
 ) -> None:

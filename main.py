@@ -415,6 +415,12 @@ try:
 
     from app.api.routers import articles as articles_public
     app.include_router(articles_public.router)
+
+    from app.api.routers import personality_trainer
+    app.include_router(personality_trainer.router)
+
+    from app.api.routers import admin_personality_trainer
+    app.include_router(admin_personality_trainer.router)
 except ImportError as e:
     logger.warning(f"Some routers could not be imported: {e}")
 except Exception as e:

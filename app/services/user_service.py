@@ -24,6 +24,7 @@ from app.constants.http_details import HTTP_DETAIL_PENDING_ACCOUNT_DELETION
 from app.core.config import settings
 from app.db.mongodb import get_collection, is_connected
 from app.utils.password import hash_password, verify_password, validate_strong_password
+from app.services.personality_trainer_service import merge_ai_generated_profile
 from app.utils.user_helpers import (
     user_doc_to_response,
     normalize_personality_profiles,
@@ -716,11 +717,15 @@ def update_user(user_id: str, updates: UserUpdateRequest) -> UserResponse:
                             normalized_profiles = normalize_personality_profiles(personality_profiles)
                             
                             # If frontend sent empty array, clear profiles (explicit intent)
+                            # except the AI generated profile, which stays until a new interview replaces it.
                             if len(personality_profiles) == 0:
-                                update_doc["preferences.appSettings.personalityProfiles"] = []
+                                kept = merge_ai_generated_profile(existing_profiles, [])
+                                update_doc["preferences.appSettings.personalityProfiles"] = kept
                                 logger.warning(
-                                    f"⚠️ Cleared personalityProfiles for user {user_id} (explicit empty array). "
-                                    f"Had {len(existing_profiles) if isinstance(existing_profiles, list) else 0} existing profile(s)."
+                                    "Cleared personalityProfiles for user %s (explicit empty array). "
+                                    "Kept %s profile(s), including the AI generated profile when it existed.",
+                                    user_id,
+                                    len(kept),
                                 )
                             # If normalization filtered out all profiles but frontend sent some, warn and preserve existing
                             elif len(normalized_profiles) == 0 and len(personality_profiles) > 0:
@@ -731,9 +736,12 @@ def update_user(user_id: str, updates: UserUpdateRequest) -> UserResponse:
                                 # Don't update - preserve existing profiles
                             # If we have valid normalized profiles, update them
                             elif len(normalized_profiles) > 0:
-                                update_doc["preferences.appSettings.personalityProfiles"] = normalized_profiles
+                                merged_profiles = merge_ai_generated_profile(
+                                    existing_profiles, normalized_profiles
+                                )
+                                update_doc["preferences.appSettings.personalityProfiles"] = merged_profiles
                                 logger.info(
-                                    f"Updated personalityProfiles for user {user_id}: {len(normalized_profiles)} profile(s) "
+                                    f"Updated personalityProfiles for user {user_id}: {len(merged_profiles)} profile(s) "
                                     f"(replaced {len(existing_profiles) if isinstance(existing_profiles, list) else 0} existing)"
                                 )
                         elif personality_profiles is None:

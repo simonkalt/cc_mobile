@@ -154,6 +154,10 @@ try:
     app.include_router(llm_config.router)
     app.include_router(personality.router)
     app.include_router(cover_letter.router)
+    from app.api.routers import personality_trainer, admin_personality_trainer
+
+    app.include_router(personality_trainer.router)
+    app.include_router(admin_personality_trainer.router)
     app.include_router(files.router)
     app.include_router(cover_letters.router)
     app.include_router(pdf.router)

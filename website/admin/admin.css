@@ -640,6 +640,55 @@ table.admin-table tbody td.credits-cell {
   border-color: #667eea;
 }
 
+.question-editor {
+  display: grid;
+  gap: 12px;
+  margin: 12px 0 20px;
+  padding: 16px;
+  background: #f7f7fb;
+  border-radius: 12px;
+}
+
+.question-editor label {
+  display: grid;
+  gap: 6px;
+  font-size: 0.85rem;
+  font-weight: 600;
+}
+
+.question-prompt {
+  width: 100%;
+  min-height: 96px;
+  padding: 12px;
+  border: 2px solid #e0e0e0;
+  border-radius: 10px;
+  font: inherit;
+  font-weight: 400;
+  line-height: 1.45;
+  resize: vertical;
+}
+
+.question-editor input[type="number"] {
+  width: 120px;
+  padding: 8px 10px;
+  border: 2px solid #e0e0e0;
+  border-radius: 10px;
+  font: inherit;
+  font-weight: 400;
+}
+
+.question-active {
+  display: flex !important;
+  align-items: center;
+  gap: 8px;
+  font-weight: 500;
+}
+
+.question-editor-actions {
+  display: flex;
+  gap: 8px;
+}
+
 /* ---- Modal action bar ---- */
 
 .modal-actions {

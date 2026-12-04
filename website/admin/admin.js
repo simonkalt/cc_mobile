@@ -74,6 +74,31 @@ async function apiArticles(path, opts = {}) {
   return resp.json();
 }
 
+async function apiQuestions(path, opts = {}) {
+  const url =
+    window.location.origin + "/api/admin/personality-trainer/questions" + path;
+  const headers = { "Content-Type": "application/json", ...opts.headers };
+  const token = getToken();
+  if (token) headers["Authorization"] = "Bearer " + token;
+
+  const resp = await fetch(url, { ...opts, headers });
+
+  if (resp.status === 401 || resp.status === 403) {
+    const body = await resp.json().catch(() => ({}));
+    clearToken();
+    window.dispatchEvent(new CustomEvent("admin:logout"));
+    throw { status: resp.status, detail: body.detail || "Unauthorized" };
+  }
+
+  if (!resp.ok) {
+    const body = await resp.json().catch(() => ({}));
+    throw { status: resp.status, detail: body.detail || "Request failed" };
+  }
+
+  if (resp.status === 204) return null;
+  return resp.json();
+}
+
 function slugifyTitle(title) {
   return String(title || "")
     .toLowerCase()
@@ -91,7 +116,7 @@ document.addEventListener("alpine:init", () => {
   /* ---- Auth store ---- */
   Alpine.store("auth", {
     view: getToken() ? "grid" : "login", // login | twofa | grid
-    section: "users", // users | articles
+    section: "users", // users | articles | questions
     email: "",
     password: "",
     deliveryMethod: "sms",
@@ -113,6 +138,8 @@ document.addEventListener("alpine:init", () => {
         Alpine.store("users").load();
       } else if (section === "articles") {
         Alpine.store("articles").load();
+      } else if (section === "questions") {
+        Alpine.store("trainerQuestions").load();
       }
     },
 
@@ -343,6 +370,94 @@ document.addEventListener("alpine:init", () => {
       try {
         await apiArticles("/" + id, { method: "DELETE" });
         this.load();
+      } catch (e) {
+        alert(e.detail || "Delete failed");
+      }
+    },
+  });
+
+  /* ---- Personality trainer questions ---- */
+  Alpine.store("trainerQuestions", {
+    items: [],
+    loading: false,
+    saving: false,
+    editingId: null,
+    error: "",
+    form: { prompt: "", sortOrder: "", active: true },
+
+    async load() {
+      this.loading = true;
+      this.error = "";
+      try {
+        const data = await apiQuestions("");
+        this.items = data.questions || [];
+      } catch (e) {
+        this.error = e.detail || "Could not load questions";
+      } finally {
+        this.loading = false;
+      }
+    },
+
+    startCreate() {
+      this.editingId = "new";
+      this.error = "";
+      const nextOrder =
+        this.items.reduce((max, item) => Math.max(max, item.sortOrder || 0), 0) + 1;
+      this.form = { prompt: "", sortOrder: nextOrder, active: true };
+    },
+
+    startEdit(question) {
+      this.editingId = question.id;
+      this.error = "";
+      this.form = {
+        prompt: question.prompt,
+        sortOrder: question.sortOrder,
+        active: !!question.active,
+      };
+    },
+
+    cancel() {
+      this.editingId = null;
+      this.error = "";
+    },
+
+    async save() {
+      const prompt = (this.form.prompt || "").trim();
+      if (!prompt) {
+        this.error = "Prompt is required";
+        return;
+      }
+      this.saving = true;
+      this.error = "";
+      const body = {
+        prompt: prompt,
+        sortOrder: Number(this.form.sortOrder) || 0,
+        active: !!this.form.active,
+      };
+      try {
+        if (this.editingId === "new") {
+          await apiQuestions("", { method: "POST", body: JSON.stringify(body) });
+        } else {
+          await apiQuestions("/" + this.editingId, {
+            method: "PUT",
+            body: JSON.stringify(body),
+          });
+        }
+        this.editingId = null;
+        await this.load();
+      } catch (e) {
+        this.error = e.detail || "Save failed";
+      } finally {
+        this.saving = false;
+      }
+    },
+
+    async remove(id) {
+      if (!confirm("Delete this interview question?")) return;
+      try {
+        await apiQuestions("/" + id, { method: "DELETE" });
+        if (this.editingId === id) this.cancel();
+        await this.load();
       } catch (e) {
         alert(e.detail || "Delete failed");
       }
