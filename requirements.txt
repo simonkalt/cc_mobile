@@ -8,6 +8,9 @@ requests
 httpx>=0.27.0,<0.29.0
 pydantic
 fastapi
+# FastAPI 0.165 still calls OpenTelemetry get_logger with positional args.
+# opentelemetry-api 1.46.0 (2026-12-04) made those keyword-only and 500s every request.
+opentelemetry-api>=1.44.0,<1.46
 python-multipart
 scikit-learn>=1.2.0
 xai
