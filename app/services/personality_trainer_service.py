@@ -210,8 +210,73 @@ def create_session(user_id: str) -> dict:
         {
             "userId": user_id,
             "status": "in_progress",
+            "mode": "interview",
             "questions": questions,
             "answers": [],
+            "createdAt": now,
+            "updatedAt": now,
+            "expiresAt": now + SESSION_TTL,
+        }
+    )
+    doc = _collection(SESSIONS_COLLECTION).find_one({"_id": result.inserted_id})
+    return _session_out(doc)
+
+
+def create_modify_session(user_id: str) -> dict:
+    """Open a seeded interview so the user can re-record individual answers.
+
+    Reuses an unfinished modify session when one exists. Otherwise copies the
+    newest assessment's transcripts into a fresh in-progress session.
+    """
+    existing = _newest_in_progress_session(user_id, mode="modify")
+    if existing:
+        return _session_out(existing)
+
+    assessment = _newest_assessment(user_id)
+    if not assessment:
+        raise TrainerError("No completed interview is available to modify", 404)
+
+    transcripts = [
+        item
+        for item in (assessment.get("transcripts") or [])
+        if isinstance(item, dict) and (item.get("transcript") or "").strip()
+    ]
+    if not transcripts:
+        raise TrainerError("No completed interview is available to modify", 404)
+    transcripts.sort(key=lambda item: int(item.get("index") or 0))
+
+    now = datetime.now(UTC)
+    questions = []
+    answers = []
+    for item in transcripts:
+        index = int(item.get("index") or 0)
+        prompt = item.get("prompt") or ""
+        transcript = (item.get("transcript") or "").strip()
+        questions.append(
+            {
+                "index": index,
+                "questionId": item.get("questionId") or "",
+                "prompt": prompt,
+            }
+        )
+        answer = {
+            "index": index,
+            "transcript": transcript,
+            "durationSeconds": item.get("durationSeconds"),
+        }
+        voice = item.get("voice")
+        if isinstance(voice, dict):
+            answer["voice"] = voice
+        answers.append(answer)
+
+    result = _collection(SESSIONS_COLLECTION).insert_one(
+        {
+            "userId": user_id,
+            "status": "in_progress",
+            "mode": "modify",
+            "sourceAssessmentId": str(assessment.get("_id")),
+            "questions": questions,
+            "answers": answers,
             "createdAt": now,
             "updatedAt": now,
             "expiresAt": now + SESSION_TTL,
@@ -235,21 +300,37 @@ def find_resumable_session(user_id: str) -> Optional[dict]:
     the client retry completion instead of making the user re-record answers
     that are already stored.
     """
-    docs = list(
-        _collection(SESSIONS_COLLECTION).find(
-            {"userId": user_id, "status": "in_progress"}
-        )
+    doc = _newest_in_progress_session(user_id)
+    return _session_out(doc) if doc else None
+
+
+def _newest_in_progress_session(
+    user_id: str,
+    *,
+    mode: Optional[str] = None,
+) -> Optional[dict]:
+    query: dict[str, Any] = {"userId": user_id, "status": "in_progress"}
+    if mode:
+        query["mode"] = mode
+    docs = list(_collection(SESSIONS_COLLECTION).find(query))
+    docs.sort(
+        key=lambda doc: _as_utc(doc.get("updatedAt") or doc.get("createdAt")),
+        reverse=True,
     )
-    docs.sort(key=lambda doc: _as_utc(doc.get("updatedAt") or doc.get("createdAt")), reverse=True)
     now = datetime.now(UTC)
     for doc in docs:
         expires = doc.get("expiresAt")
         if isinstance(expires, datetime) and _as_utc(expires) < now:
             continue
-        session = _session_out(doc)
-        if session.get("questions"):
-            return session
+        if doc.get("questions"):
+            return doc
     return None
+
+
+def _newest_assessment(user_id: str) -> Optional[dict]:
+    docs = list(_collection(ASSESSMENTS_COLLECTION).find({"userId": user_id}))
+    docs.sort(key=lambda doc: _as_utc(doc.get("createdAt")), reverse=True)
+    return docs[0] if docs else None
 
 
 def submit_answer(
@@ -829,6 +910,7 @@ def _session_out(doc: dict) -> dict:
     return {
         "sessionId": str(doc["_id"]),
         "status": doc.get("status") or "in_progress",
+        "mode": doc.get("mode") or "interview",
         "questions": questions,
         "expiresAt": _iso(doc.get("expiresAt")),
     }

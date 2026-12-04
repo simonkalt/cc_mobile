@@ -23,6 +23,7 @@ from app.services.personality_trainer_service import (
     _run_answer_voice_analysis,
     analyze_answer_voice,
     complete_session,
+    create_modify_session,
     create_session,
     delete_question,
     find_resumable_session,
@@ -339,6 +340,28 @@ class PersonalityTrainerTests(unittest.TestCase):
                 answer["durationSeconds"],
             )
         spawn.assert_not_called()
+
+    def test_modify_session_is_seeded_from_last_assessment(self):
+        session = create_session(str(self.user_id))
+        for question in session["questions"]:
+            submit_answer(
+                session["sessionId"],
+                str(self.user_id),
+                question["index"],
+                b"audio-bytes",
+                "audio/wav",
+                "answer.wav",
+            )
+        complete_session(session["sessionId"], str(self.user_id))
+
+        modify = create_modify_session(str(self.user_id))
+        self.assertEqual(modify["mode"], "modify")
+        self.assertTrue(all(question["answered"] for question in modify["questions"]))
+        self.assertTrue(
+            all((question.get("transcript") or "").strip() for question in modify["questions"])
+        )
+        again = create_modify_session(str(self.user_id))
+        self.assertEqual(again["sessionId"], modify["sessionId"])
 
     def test_expired_interview_is_not_resumable(self):
         session = create_session(str(self.user_id))
