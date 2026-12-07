@@ -306,6 +306,40 @@ class TestSubscriptionApplePlanFields:
         assert body.get("applePlanKey") == "monthly"
         assert body.get("applePlanRank") == 1
 
+    def test_lapsed_apple_subscription_does_not_return_plan_rank(
+        self, client_with_catalog, mongomock_users, monkeypatch
+    ):
+        """Expired Annual must not lock cheaper StoreKit rows via applePlanRank."""
+        from app.core.config import settings
+
+        monkeypatch.setattr(settings, "APP_STORE_USE_SANDBOX", False)
+
+        past = datetime.now(timezone.utc) - timedelta(days=30)
+        mongomock_users.update_one(
+            {"_id": FAKE_USER_OBJ_ID},
+            {
+                "$set": {
+                    "billingProvider": "apple",
+                    "subscriptionStatus": "active",
+                    "subscriptionPlan": "annual",
+                    "subscriptionProductId": "ANNUAL001",
+                    "appleProductId": "ANNUAL001",
+                    "subscriptionId": "ORIG-TX",
+                    "subscriptionCurrentPeriodEnd": past,
+                }
+            },
+        )
+
+        resp = client_with_catalog.get(f"/api/subscriptions/{FAKE_USER_ID}")
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body.get("subscriptionStatus") == "expired"
+        assert body.get("entitlement_active") is False
+        assert body.get("appleProductId") == "ANNUAL001"
+        assert body.get("applePlanKey") == "annual"
+        assert body.get("applePlanRank") is None
+        assert body.get("planRank") is None
+
     def test_apple_legacy_null_billing_provider_heals_tier(
         self, client_with_catalog, mongomock_users, monkeypatch
     ):

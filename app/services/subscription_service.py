@@ -654,6 +654,14 @@ def get_user_subscription(
         stripe_price = price_id or user.get("priceId")
         plan_key, plan_rank = resolve_stripe_product(stripe_price)
 
+    # Last SKU is not the current tier once the entitlement has lapsed. The iOS
+    # client disables every catalog row ranked below applePlanRank / planRank.
+    # Leaving the rank set on an expired Annual subscription makes Monthly and
+    # Weekly show "Lower tier" instead of Subscribe (App Review 2.1(b)).
+    if not _ent["entitlement_active"]:
+        apple_plan_rank = None
+        plan_rank = None
+
     return SubscriptionResponse(
         billingProvider=effective_billing,
         appleProductId=apple_product_id,
