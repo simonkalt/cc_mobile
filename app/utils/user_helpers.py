@@ -131,6 +131,70 @@ def normalize_personality_profiles(profiles: list) -> List[dict]:
     return normalized
 
 
+def normalize_layout_format(layout_format: dict) -> Optional[dict]:
+    """
+    Normalize a layout format to id, name, and description only.
+
+    Args:
+        layout_format: Layout format dictionary
+
+    Returns:
+        Normalized layout format dict or None if invalid
+    """
+    if not isinstance(layout_format, dict):
+        logger.debug(f"Layout format is not a dict: {type(layout_format)}")
+        return None
+
+    format_id = layout_format.get("id", "")
+    format_name = layout_format.get("name", "")
+    if not format_id or not format_name:
+        logger.debug(
+            "Layout format missing required fields - id: %s, name: %s, keys: %s",
+            bool(format_id),
+            bool(format_name),
+            list(layout_format.keys()),
+        )
+
+    return {
+        "id": format_id,
+        "name": format_name,
+        "description": layout_format.get("description", ""),
+    }
+
+
+def normalize_layout_formats(formats: list) -> List[dict]:
+    """
+    Normalize layout formats to id, name, and description.
+    Filters out invalid entries.
+    """
+    if not isinstance(formats, list):
+        logger.debug(f"Layout formats is not a list: {type(formats)}")
+        return []
+
+    normalized = []
+    filtered_count = 0
+    for idx, layout_format in enumerate(formats):
+        normalized_format = normalize_layout_format(layout_format)
+        if (
+            normalized_format
+            and normalized_format.get("id")
+            and normalized_format.get("name")
+        ):
+            normalized.append(normalized_format)
+        else:
+            filtered_count += 1
+            logger.debug(f"Filtered out layout format at index {idx}: missing id or name")
+
+    if filtered_count > 0:
+        logger.info(
+            "Filtered out %s invalid layout format(s) out of %s total",
+            filtered_count,
+            len(formats),
+        )
+
+    return normalized
+
+
 def sanitize_auth_providers_for_response(
     auth_providers: Optional[list],
 ) -> Optional[List[AuthProviderSummary]]:
@@ -183,6 +247,10 @@ def user_doc_to_response(user_doc: dict) -> UserResponse:
         # Normalize personalityProfiles to ensure structure is {"id", "name", "description"} only
         app_settings["personalityProfiles"] = normalize_personality_profiles(
             app_settings.get("personalityProfiles", [])
+        )
+    if "layoutFormats" in app_settings:
+        app_settings["layoutFormats"] = normalize_layout_formats(
+            app_settings.get("layoutFormats", [])
         )
     # Backward compatibility: normalize legacy last-resume keys; then always emit
     # camelCase lastResumeUsed (string or explicit null) for login/GET parity — see

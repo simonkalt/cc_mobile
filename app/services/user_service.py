@@ -28,6 +28,7 @@ from app.services.personality_trainer_service import merge_ai_generated_profile
 from app.utils.user_helpers import (
     user_doc_to_response,
     normalize_personality_profiles,
+    normalize_layout_formats,
     USERS_COLLECTION,
 )
 from app.utils.resume_files_list import list_user_resume_files_for_login
@@ -157,6 +158,47 @@ def _load_default_personality_profiles() -> list[dict]:
     return _built_in_default_personality_profiles()
 
 
+def _built_in_default_layout_formats() -> list[dict]:
+    """Fallback defaults used if layout formats JSON is missing or invalid."""
+    return [
+        {
+            "id": "standard-paragraph",
+            "name": "Standard Paragraph",
+            "description": (
+                "Use clear paragraph structure with professional spacing. "
+                "Prefer short paragraphs over dense blocks. Avoid decorative styling."
+            ),
+        }
+    ]
+
+
+def _load_default_layout_formats() -> list[dict]:
+    """
+    Load default layout formats for new users from JSON file.
+    Expected shape:
+    {
+      "formats": [{"id": "...", "name": "...", "description": "..."}]
+    }
+    """
+    path = settings.DEFAULT_LAYOUT_FORMATS_PATH
+    try:
+        with path.open("r", encoding="utf-8") as f:
+            payload = json.load(f)
+        formats = payload.get("formats", []) if isinstance(payload, dict) else []
+        normalized = normalize_layout_formats(formats if isinstance(formats, list) else [])
+        if normalized:
+            return normalized
+        logger.warning(
+            "Default layout formats file has no valid formats: %s. Using fallback.",
+            path,
+        )
+    except FileNotFoundError:
+        logger.warning("Default layout formats file not found: %s. Using fallback.", path)
+    except Exception as e:
+        logger.warning("Failed to load default layout formats from %s: %s", path, e)
+    return _built_in_default_layout_formats()
+
+
 def _normalize_sms_opt_value(registration_data: Optional[dict] = None) -> str:
     """
     Normalize registration SMS consent to backend enum ('IN'/'OUT').
@@ -256,6 +298,7 @@ def register_user(user_data: UserRegisterRequest) -> UserResponse:
     preferences = user_data.preferences or {}
     app_settings = preferences.get("appSettings", {})
     personality_profiles = app_settings.get("personalityProfiles", [])
+    layout_formats = app_settings.get("layoutFormats", [])
     
     # If no personality profiles provided or empty, create defaults from JSON.
     if not personality_profiles or len(personality_profiles) == 0:
@@ -265,13 +308,22 @@ def register_user(user_data: UserRegisterRequest) -> UserResponse:
             len(personality_profiles),
             user_data.email,
         )
+
+    if not layout_formats or len(layout_formats) == 0:
+        layout_formats = _load_default_layout_formats()
+        logger.info(
+            "Assigned %d default layout format(s) to new user: %s",
+            len(layout_formats),
+            user_data.email,
+        )
     
     # Ensure appSettings exists in preferences
     if "appSettings" not in preferences:
         preferences["appSettings"] = {}
     
-    # Set the personality profiles (either provided or default)
+    # Set the personality profiles and layout formats (either provided or default)
     preferences["appSettings"]["personalityProfiles"] = personality_profiles
+    preferences["appSettings"]["layoutFormats"] = layout_formats
     
     default_model_for_user = (
         get_default_model_name_from_registry() or "claude-haiku-4-5"
@@ -299,9 +351,11 @@ def register_user(user_data: UserRegisterRequest) -> UserResponse:
                 "useDefaultFonts": False
             },
             "personalityProfiles": personality_profiles,
+            "layoutFormats": layout_formats,
             "selectedModel": default_model_for_user,
             "lastResumeUsed": None,
             "last_personality_profile_used": None,
+            "last_layout_format_used": None,
             "letterTemplateAutoPick": True,
             "letterTemplateSelection": None,
         },
@@ -312,6 +366,7 @@ def register_user(user_data: UserRegisterRequest) -> UserResponse:
             "jobDescription": "",
             "additionalInstructions": "",
             "tone": "Professional",
+            "layoutFormat": "Standard Paragraph",
             "address": "",
             "phoneNumber": "",
             "resume": ""
@@ -330,8 +385,9 @@ def register_user(user_data: UserRegisterRequest) -> UserResponse:
         return result
     
     final_preferences = deep_merge(default_preferences, preferences)
-    # Ensure personalityProfiles is set (in case it was overwritten)
+    # Ensure personalityProfiles / layoutFormats are set (in case they were overwritten)
     final_preferences["appSettings"]["personalityProfiles"] = personality_profiles
+    final_preferences["appSettings"]["layoutFormats"] = layout_formats
     
     # Build user document
     user_doc = {
@@ -548,6 +604,8 @@ def create_user_from_registration_data(
     })
     if not app_settings.get("personalityProfiles"):
         app_settings["personalityProfiles"] = _load_default_personality_profiles()
+    if not app_settings.get("layoutFormats"):
+        app_settings["layoutFormats"] = _load_default_layout_formats()
     preferences["appSettings"] = app_settings
 
     sms_opt_value = _normalize_sms_opt_value(registration_data)
@@ -619,12 +677,19 @@ def update_user(user_id: str, updates: UserUpdateRequest) -> UserResponse:
             detail="Invalid user ID format"
         )
     
-    # Get current user to preserve existing personalityProfiles if not explicitly updated
+    # Get current user to preserve existing personalityProfiles / layoutFormats if not explicitly updated
     current_user = collection.find_one({"_id": user_id_obj})
     existing_profiles = []
+    existing_layout_formats = []
     if current_user:
-        existing_profiles = current_user.get("preferences", {}).get("appSettings", {}).get("personalityProfiles", [])
+        existing_app = current_user.get("preferences", {}).get("appSettings", {})
+        existing_profiles = existing_app.get("personalityProfiles", [])
+        existing_layout_formats = existing_app.get("layoutFormats", [])
         logger.debug(f"Current user has {len(existing_profiles) if isinstance(existing_profiles, list) else 0} existing personality profile(s)")
+        logger.debug(
+            "Current user has %s existing layout format(s)",
+            len(existing_layout_formats) if isinstance(existing_layout_formats, list) else 0,
+        )
     
     # Build update document (only include fields that are provided)
     update_doc = {"dateUpdated": datetime.now(UTC)}
@@ -752,6 +817,70 @@ def update_user(user_id: str, updates: UserUpdateRequest) -> UserResponse:
                     else:
                         # personalityProfiles not in update request - preserve existing
                         logger.debug(f"personalityProfiles not in update request for user {user_id}. Preserving {len(existing_profiles) if isinstance(existing_profiles, list) else 0} existing profile(s).")
+                    # Update layoutFormats
+                    # IMPORTANT: Only update if explicitly provided in the request
+                    if "layoutFormats" in app_settings:
+                        layout_formats = app_settings["layoutFormats"]
+                        logger.info(
+                            "layoutFormats provided in update request for user %s: type=%s, length=%s",
+                            user_id,
+                            type(layout_formats),
+                            len(layout_formats) if isinstance(layout_formats, list) else "N/A",
+                        )
+                        if isinstance(layout_formats, list):
+                            normalized_formats = normalize_layout_formats(layout_formats)
+                            if len(layout_formats) == 0:
+                                update_doc["preferences.appSettings.layoutFormats"] = []
+                                logger.warning(
+                                    "Cleared layoutFormats for user %s (explicit empty array). "
+                                    "Replaced %s existing format(s).",
+                                    user_id,
+                                    len(existing_layout_formats)
+                                    if isinstance(existing_layout_formats, list)
+                                    else 0,
+                                )
+                            elif len(normalized_formats) == 0 and len(layout_formats) > 0:
+                                logger.warning(
+                                    "All layoutFormats were filtered out during normalization for user %s. "
+                                    "Frontend sent %s format(s) but none were valid. Preserving %s existing format(s).",
+                                    user_id,
+                                    len(layout_formats),
+                                    len(existing_layout_formats)
+                                    if isinstance(existing_layout_formats, list)
+                                    else 0,
+                                )
+                            elif len(normalized_formats) > 0:
+                                update_doc["preferences.appSettings.layoutFormats"] = normalized_formats
+                                logger.info(
+                                    "Updated layoutFormats for user %s: %s format(s) "
+                                    "(replaced %s existing)",
+                                    user_id,
+                                    len(normalized_formats),
+                                    len(existing_layout_formats)
+                                    if isinstance(existing_layout_formats, list)
+                                    else 0,
+                                )
+                        elif layout_formats is None:
+                            logger.info(
+                                "layoutFormats set to None in update request for user %s. "
+                                "Preserving existing formats.",
+                                user_id,
+                            )
+                        else:
+                            logger.error(
+                                "Invalid layoutFormats type for user %s: %s. Expected list. "
+                                "Preserving existing formats.",
+                                user_id,
+                                type(layout_formats),
+                            )
+                    else:
+                        logger.debug(
+                            "layoutFormats not in update request for user %s. Preserving %s existing format(s).",
+                            user_id,
+                            len(existing_layout_formats)
+                            if isinstance(existing_layout_formats, list)
+                            else 0,
+                        )
                     # Update selectedModel
                     if "selectedModel" in app_settings:
                         update_doc["preferences.appSettings.selectedModel"] = app_settings["selectedModel"]
@@ -774,6 +903,10 @@ def update_user(user_id: str, updates: UserUpdateRequest) -> UserResponse:
                     # Update last_personality_profile_used
                     if "last_personality_profile_used" in app_settings:
                         update_doc["preferences.appSettings.last_personality_profile_used"] = app_settings["last_personality_profile_used"]
+                    if "last_layout_format_used" in app_settings:
+                        update_doc["preferences.appSettings.last_layout_format_used"] = app_settings[
+                            "last_layout_format_used"
+                        ]
                     # Letter layout: AI pick vs manual template (see LETTER_TEMPLATE_SELECTION_SERVER_IMPLEMENTATION.md)
                     if "letterTemplateAutoPick" in app_settings:
                         raw_auto = app_settings["letterTemplateAutoPick"]
@@ -1008,18 +1141,22 @@ def increment_llm_usage_count(
     *,
     last_personality_profile_id: Optional[str] = None,
     last_personality_tone_display: Optional[str] = None,
+    last_layout_format_id: Optional[str] = None,
+    last_layout_format_display: Optional[str] = None,
 ) -> bool:
     """
     Increment the usage count for a specific LLM in the user's record.
     If the LLM doesn't exist in llm_counts, add it and set count to 1.
     Also updates the last_llm_used field to track the most recently used LLM.
-    Optionally persists last personality (tone) selection under preferences.
+    Optionally persists last personality (tone) and layout format selection under preferences.
 
     Args:
         user_id: User ID
         llm_name: Name of the LLM
         last_personality_profile_id: If set, stored at preferences.appSettings.last_personality_profile_used
         last_personality_tone_display: If set (with profile id), stored at preferences.formDefaults.tone
+        last_layout_format_id: If set, stored at preferences.appSettings.last_layout_format_used
+        last_layout_format_display: If set (with layout id), stored at preferences.formDefaults.layoutFormat
 
     Returns:
         True if successful, False otherwise
@@ -1070,6 +1207,18 @@ def increment_llm_usage_count(
                 user_id,
                 pid,
                 tone_disp or "(id only)",
+            )
+        layout_id = (last_layout_format_id or "").strip()
+        if layout_id:
+            set_fields["preferences.appSettings.last_layout_format_used"] = layout_id
+            layout_disp = (last_layout_format_display or "").strip()
+            if layout_disp:
+                set_fields["preferences.formDefaults.layoutFormat"] = layout_disp
+            logger.info(
+                "Persisting last layout format for user %s: layout_id=%s formDefaults.layoutFormat=%s",
+                user_id,
+                layout_id,
+                layout_disp or "(id only)",
             )
 
         result = collection.update_one(
@@ -1216,6 +1365,7 @@ def _deep_merge_preferences(default: dict, provided: dict) -> dict:
 
 def _build_default_preferences_for_new_user() -> dict:
     personality_profiles = _load_default_personality_profiles()
+    layout_formats = _load_default_layout_formats()
     default_model_for_user = (
         get_default_model_name_from_registry() or "claude-haiku-4-5"
     )
@@ -1237,9 +1387,11 @@ def _build_default_preferences_for_new_user() -> dict:
                 "useDefaultFonts": False,
             },
             "personalityProfiles": personality_profiles,
+            "layoutFormats": layout_formats,
             "selectedModel": default_model_for_user,
             "lastResumeUsed": None,
             "last_personality_profile_used": None,
+            "last_layout_format_used": None,
             "letterTemplateAutoPick": True,
             "letterTemplateSelection": None,
         },
@@ -1250,6 +1402,7 @@ def _build_default_preferences_for_new_user() -> dict:
             "jobDescription": "",
             "additionalInstructions": "",
             "tone": "Professional",
+            "layoutFormat": "Standard Paragraph",
             "address": "",
             "phoneNumber": "",
             "resume": "",

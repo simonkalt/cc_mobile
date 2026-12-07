@@ -409,6 +409,24 @@ def _merge_last_personality_into_user_ctx(
         fd["tone"] = tone_display
 
 
+def _merge_last_layout_format_into_user_ctx(
+    user_ctx: Dict[str, Any],
+    *,
+    layout_id: str,
+    layout_display: str,
+) -> None:
+    """Keep in-memory user_ctx aligned with DB after persisting last layout format."""
+    prefs = user_ctx.setdefault("preferences", {})
+    if not isinstance(prefs, dict):
+        return
+    app = prefs.setdefault("appSettings", {})
+    if isinstance(app, dict):
+        app["last_layout_format_used"] = layout_id
+    fd = prefs.setdefault("formDefaults", {})
+    if isinstance(fd, dict) and layout_display:
+        fd["layoutFormat"] = layout_display
+
+
 def _record_generation_usage(
     *,
     user_id: Optional[str],
@@ -417,6 +435,8 @@ def _record_generation_usage(
     llm: str,
     matched_profile_id: str = "",
     matched_profile_display_name: str = "",
+    matched_layout_format_id: str = "",
+    matched_layout_format_display_name: str = "",
 ) -> None:
     usage_user_id = user_id or (user_ctx.get("id") if isinstance(user_ctx, dict) else None)
     if not usage_user_id and user_email:
@@ -432,6 +452,8 @@ def _record_generation_usage(
     normalized_llm = normalize_llm_name(llm)
     pid = (matched_profile_id or "").strip()
     disp = (matched_profile_display_name or "").strip()
+    layout_id = (matched_layout_format_id or "").strip()
+    layout_disp = (matched_layout_format_display_name or "").strip()
     ok = False
     try:
         ok = increment_llm_usage_count(
@@ -439,6 +461,8 @@ def _record_generation_usage(
             normalized_llm,
             last_personality_profile_id=pid or None,
             last_personality_tone_display=disp or None,
+            last_layout_format_id=layout_id or None,
+            last_layout_format_display=layout_disp or None,
         )
         if ok:
             logger.info(
@@ -467,6 +491,12 @@ def _record_generation_usage(
                 user_ctx,
                 profile_id=pid,
                 tone_display=disp,
+            )
+        if layout_id:
+            _merge_last_layout_format_into_user_ctx(
+                user_ctx,
+                layout_id=layout_id,
+                layout_display=layout_disp,
             )
         _set_cached_user_profile(
             user_id=user_id,
@@ -749,6 +779,7 @@ def get_job_info(
     letter_template_index: Optional[Any] = None,
     letter_template_auto_pick: Optional[bool] = None,
     reasoning_effort: Optional[str] = None,
+    layout_format: Optional[str] = None,
 ):
     """
     Generate cover letter based on job information using specified LLM.
@@ -758,6 +789,7 @@ def get_job_info(
         user_id: Optional user ID to access custom personality profiles
         user_email: Optional user email to access custom personality profiles
         is_plain_text: If True, skip all file processing (S3, local files, base64) and treat resume as plain text
+        layout_format: Optional layout format name or id from user preferences
     """
     # Reuse already-resolved authenticated user when available.
     if current_user:
@@ -957,6 +989,10 @@ def get_job_info(
 
     matched_profile_name = ""
     matched_profile_id = ""
+    matched_layout_format_name = ""
+    matched_layout_format_id = ""
+    selected_layout_format = ""
+    custom_layout_formats: list = []
 
     try:
         if not user_ctx:
@@ -1007,8 +1043,8 @@ def get_job_info(
 
         _set_cached_user_profile(user_id=user_id, user_email=user_email, payload=user_ctx)
 
-        # Get user's custom personality profiles
-        # Note: user_doc_to_response already normalizes personalityProfiles to {"id", "name", "description"} structure
+        # Get user's custom personality profiles and layout formats
+        # Note: user_doc_to_response already normalizes both arrays
         user_prefs = user_ctx.get("preferences") if isinstance(user_ctx, dict) else {}
         if isinstance(user_prefs, dict):
             app_settings = user_prefs.get("appSettings", {})
@@ -1029,13 +1065,34 @@ def get_job_info(
                                 }
                             )
                     custom_profiles = normalized_profiles
+                custom_layout_formats = app_settings.get("layoutFormats", [])
+                if custom_layout_formats:
+                    normalized_formats = []
+                    for layout in custom_layout_formats:
+                        if isinstance(layout, dict) and layout.get("id") and layout.get("name"):
+                            normalized_formats.append(
+                                {
+                                    "id": layout.get("id", ""),
+                                    "name": layout.get("name", ""),
+                                    "description": layout.get("description", ""),
+                                }
+                            )
+                    custom_layout_formats = normalized_formats
+                else:
+                    custom_layout_formats = []
             else:
                 custom_profiles = []
+                custom_layout_formats = []
         else:
             custom_profiles = []
+            custom_layout_formats = []
 
         logger.info(
             f"User preferences retrieved. Custom profiles count: {len(custom_profiles) if isinstance(custom_profiles, list) else 0}"
+        )
+        logger.info(
+            "User layout formats count: %s",
+            len(custom_layout_formats) if isinstance(custom_layout_formats, list) else 0,
         )
 
         if not custom_profiles:
@@ -1085,6 +1142,76 @@ def get_job_info(
                 detail=f"Personality profile '{tone}' not found. Available profiles: {available_names}",
             )
 
+        # Resolve layout format when the user has any configured formats
+        if custom_layout_formats:
+            layout_key = (layout_format or "").strip()
+            if not layout_key:
+                # Fall back to last used / form default when request omits layoutFormat
+                last_layout_id = (
+                    app_settings.get("last_layout_format_used")
+                    if isinstance(app_settings, dict)
+                    else None
+                )
+                form_defaults = (
+                    user_prefs.get("formDefaults") if isinstance(user_prefs, dict) else {}
+                )
+                form_layout = (
+                    form_defaults.get("layoutFormat")
+                    if isinstance(form_defaults, dict)
+                    else None
+                )
+                layout_key = (last_layout_id or form_layout or "").strip()
+
+            layout_found = False
+            if layout_key:
+                for layout in custom_layout_formats:
+                    layout_id = layout.get("id", "")
+                    layout_name = layout.get("name", "").lower()
+                    if layout_key.lower() == layout_name or layout_key == layout_id:
+                        selected_layout_format = layout.get("description", "")
+                        matched_layout_format_name = layout.get("name", layout_key)
+                        matched_layout_format_id = layout_id
+                        layout_found = True
+                        logger.info(
+                            "Using layout format: '%s' (ID: %s)",
+                            matched_layout_format_name,
+                            layout_id,
+                        )
+                        break
+
+            if not layout_found:
+                available_layout_names = [
+                    lf.get("name", "Unknown")
+                    for lf in custom_layout_formats
+                    if isinstance(lf, dict) and lf.get("name")
+                ]
+                if layout_key:
+                    logger.warning(
+                        "Layout format '%s' not found. Available: %s",
+                        layout_key,
+                        available_layout_names,
+                    )
+                    raise HTTPException(
+                        status_code=status.HTTP_404_NOT_FOUND,
+                        detail=(
+                            f"Layout format '{layout_key}' not found. "
+                            f"Available layout formats: {available_layout_names}"
+                        ),
+                    )
+                # No key provided and no last-used match — use first format as soft default
+                first_layout = custom_layout_formats[0]
+                selected_layout_format = first_layout.get("description", "")
+                matched_layout_format_name = first_layout.get("name", "")
+                matched_layout_format_id = first_layout.get("id", "")
+                logger.info(
+                    "No layout format requested; defaulting to first: '%s'",
+                    matched_layout_format_name,
+                )
+        else:
+            logger.info(
+                "No layout formats configured for user; skipping layout format instruction"
+            )
+
     except HTTPException:
         # Re-raise HTTPException
         raise
@@ -1116,9 +1243,24 @@ YOU MUST FOLLOW THIS PERSONALITY PROFILE EXACTLY:
 Apply this personality throughout the entire cover letter. This instruction takes precedence over default writing styles.
 === END PERSONALITY PROFILE INSTRUCTION ===
 """
+    if selected_layout_format:
+        critical_instructions += f"""
+=== LAYOUT FORMAT INSTRUCTION - CRITICAL ===
+YOU MUST FOLLOW THIS LAYOUT FORMAT EXACTLY:
+{selected_layout_format}
+
+Apply this formatting guidance throughout the cover letter. This is separate from personality/tone.
+=== END LAYOUT FORMAT INSTRUCTION ===
+"""
     logger.info(
         f"Personality instruction prepared ({len(critical_instructions)} chars): {selected_profile[:100]}..."
     )
+    if selected_layout_format:
+        logger.info(
+            "Layout format instruction prepared (%s chars): %s...",
+            len(selected_layout_format),
+            selected_layout_format[:100],
+        )
 
     # Build template structure instruction - user-selected file vs profile→category→random
     template_instruction = ""
@@ -1369,6 +1511,8 @@ Apply them exactly. They take priority over any conflicting earlier instructions
             llm=llm,
             matched_profile_id=matched_profile_id,
             matched_profile_display_name=matched_profile_name or tone,
+            matched_layout_format_id=matched_layout_format_id,
+            matched_layout_format_display_name=matched_layout_format_name,
         )
         if timing:
             timing.checkpoint("result_cache_hit")
@@ -1611,6 +1755,8 @@ Apply them exactly. They take priority over any conflicting earlier instructions
             llm=llm,
             matched_profile_id=matched_profile_id,
             matched_profile_display_name=matched_profile_name or tone,
+            matched_layout_format_id=matched_layout_format_id,
+            matched_layout_format_display_name=matched_layout_format_name,
         )
         if timing:
             timing.checkpoint("usage_updates_done")

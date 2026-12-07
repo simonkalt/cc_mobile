@@ -56,12 +56,20 @@ class LetterTemplateSelection(BaseModel):
     index: str
 
 
+class LayoutFormat(BaseModel):
+    id: str
+    name: str
+    description: str
+
+
 class AppSettings(BaseModel):
     printProperties: Optional[PrintProperties] = None
     personalityProfiles: Optional[List[PersonalityProfile]] = None
+    layoutFormats: Optional[List[LayoutFormat]] = None
     selectedModel: Optional[str] = None
     lastResumeUsed: Optional[str] = None
     last_personality_profile_used: Optional[str] = None
+    last_layout_format_used: Optional[str] = None
     letterTemplateAutoPick: Optional[bool] = True
     letterTemplateSelection: Optional[LetterTemplateSelection] = None
 
@@ -182,6 +190,31 @@ def normalize_personality_profiles(profiles: list) -> list:
     return normalized
 
 
+def normalize_layout_format(layout_format: dict) -> dict:
+    """Normalize a layout format to id, name, and description."""
+    from app.utils.user_helpers import normalize_layout_format as normalize
+
+    return normalize(layout_format)
+
+
+def normalize_layout_formats(formats: list) -> list:
+    """Normalize layout formats to id, name, description. Filters invalid entries."""
+    if not isinstance(formats, list):
+        return []
+
+    normalized = []
+    for layout_format in formats:
+        normalized_format = normalize_layout_format(layout_format)
+        if (
+            normalized_format
+            and normalized_format.get("id")
+            and normalized_format.get("name")
+        ):
+            normalized.append(normalized_format)
+
+    return normalized
+
+
 def user_doc_to_response(user_doc: dict) -> UserResponse:
     """Convert MongoDB user document to UserResponse"""
     # Normalize preferences to ensure personalityProfiles have correct structure
@@ -196,6 +229,10 @@ def user_doc_to_response(user_doc: dict) -> UserResponse:
             # Normalize personalityProfiles to ensure structure is {"id", "name", "description"} only
             app_settings["personalityProfiles"] = normalize_personality_profiles(
                 app_settings.get("personalityProfiles", [])
+            )
+        if isinstance(app_settings, dict) and "layoutFormats" in app_settings:
+            app_settings["layoutFormats"] = normalize_layout_formats(
+                app_settings.get("layoutFormats", [])
             )
     
     return UserResponse(
@@ -549,6 +586,37 @@ def update_user(user_id: str, updates: UserUpdateRequest) -> UserResponse:
                         else:
                             # Invalid type - log error but don't update
                             logger.error(f"Invalid personalityProfiles type for user {user_id}: {type(personality_profiles)}. Expected list. Ignoring update.")
+                    # Update layoutFormats (explicit list only; no AI-profile merge)
+                    if "layoutFormats" in app_settings:
+                        layout_formats = app_settings["layoutFormats"]
+                        if isinstance(layout_formats, list):
+                            normalized_formats = normalize_layout_formats(layout_formats)
+                            if len(normalized_formats) > 0:
+                                update_doc["preferences.appSettings.layoutFormats"] = normalized_formats
+                                logger.info(
+                                    "Updated layoutFormats for user %s: %s format(s) saved",
+                                    user_id,
+                                    len(normalized_formats),
+                                )
+                            elif len(layout_formats) == 0:
+                                update_doc["preferences.appSettings.layoutFormats"] = []
+                                logger.info("Cleared layoutFormats for user %s", user_id)
+                            else:
+                                logger.warning(
+                                    "All layoutFormats were invalid for user %s. Not updating to preserve existing formats.",
+                                    user_id,
+                                )
+                        elif layout_formats is None:
+                            logger.warning(
+                                "layoutFormats set to None in update request for user %s. Ignoring to preserve existing formats.",
+                                user_id,
+                            )
+                        else:
+                            logger.error(
+                                "Invalid layoutFormats type for user %s: %s. Expected list. Ignoring update.",
+                                user_id,
+                                type(layout_formats),
+                            )
                     # Update selectedModel
                     if "selectedModel" in app_settings:
                         update_doc["preferences.appSettings.selectedModel"] = app_settings["selectedModel"]
@@ -558,6 +626,10 @@ def update_user(user_id: str, updates: UserUpdateRequest) -> UserResponse:
                     # Update last_personality_profile_used
                     if "last_personality_profile_used" in app_settings:
                         update_doc["preferences.appSettings.last_personality_profile_used"] = app_settings["last_personality_profile_used"]
+                    if "last_layout_format_used" in app_settings:
+                        update_doc["preferences.appSettings.last_layout_format_used"] = app_settings[
+                            "last_layout_format_used"
+                        ]
                     if "letterTemplateAutoPick" in app_settings:
                         raw_auto = app_settings["letterTemplateAutoPick"]
                         update_doc["preferences.appSettings.letterTemplateAutoPick"] = (

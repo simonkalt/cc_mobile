@@ -2,6 +2,8 @@
 
 This document describes the structure and validation rules for personality profiles stored in user preferences.
 
+Personality profiles describe **tone/voice only**. Document formatting instructions live in a separate `layoutFormats` array (see [Layout Formats](#layout-formats-clg-327) below). Cover letter generation injects both as independent prompt blocks.
+
 ## Structure
 
 Each personality profile in the `personalityProfiles` array must have exactly three fields:
@@ -13,6 +15,8 @@ Each personality profile in the `personalityProfiles` array must have exactly th
   "description": "string"
 }
 ```
+
+The AI generated profile (`id`: `ai-generated-profile`) may also keep optional `overview` and `traits.bigFive` metric fields.
 
 ## Schema Location
 
@@ -37,7 +41,20 @@ preferences.appSettings.personalityProfiles
           "name": "Creative",
           "description": "Lean in my artistic senses as I am a pro level drummer and song writer"
         }
-      ]
+      ],
+      "layoutFormats": [
+        {
+          "id": "concise-bullets",
+          "name": "Concise Bullets",
+          "description": "Use bullet points and concise language."
+        }
+      ],
+      "last_personality_profile_used": null,
+      "last_layout_format_used": null
+    },
+    "formDefaults": {
+      "tone": "Professional",
+      "layoutFormat": "Concise Bullets"
     }
   }
 }
@@ -58,8 +75,18 @@ preferences.appSettings.personalityProfiles
 
 ### `description` (required)
 - **Type**: `string`
-- **Description**: The personality profile instructions/description
+- **Description**: Tone/voice instructions only (not document formatting)
 - **Validation**: Should be present (empty string allowed but not recommended)
+
+## Layout Formats (CLG-327)
+
+Layout formats are stored at `preferences.appSettings.layoutFormats` with the same `{id, name, description}` shape. `description` holds formatting guidance (bullets, colors, fonts, structure).
+
+- New users get defaults from `default_layout_formats.json`.
+- Generation accepts optional `layoutFormat` / `layout_format` on `/api/job-info` (name or id).
+- When the user has layout formats, the selected (or last-used / first) format is injected as a separate `LAYOUT FORMAT INSTRUCTION` block next to the personality block.
+- Last selection is persisted as `last_layout_format_used` and `formDefaults.layoutFormat`.
+- One-time migration: `scripts/migrate_split_layout_formats.py` (dry-run by default; `--apply` to write).
 
 ## API Behavior
 

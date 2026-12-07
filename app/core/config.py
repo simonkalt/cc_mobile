@@ -427,6 +427,7 @@ class Settings:
     )
     PERSONALITY_PROFILES_PATH: Path = Path(__file__).parent.parent.parent / "personality_profiles.json"
     DEFAULT_PERSONALITY_PROFILES_PATH: Path = Path(__file__).parent.parent.parent / "default_personality_profiles.json"
+    DEFAULT_LAYOUT_FORMATS_PATH: Path = Path(__file__).parent.parent.parent / "default_layout_formats.json"
     TEMPLATES_DIR: Path = Path(__file__).parent.parent.parent / "templates"
 
     # Cover-letter generation feature flags (Word-integration compatibility)

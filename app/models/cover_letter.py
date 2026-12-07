@@ -24,6 +24,7 @@ class JobInfoRequest(BaseModel):
     jd: str  # Job description
     additional_instructions: str = ""
     tone: str = "Professional"
+    layout_format: Optional[str] = Field(None, alias="layoutFormat")
     address: str = ""  # City, State
     phone_number: str = ""
     reasoning_effort: Optional[str] = None  # Writing-style slider: low / medium / high
@@ -50,6 +51,7 @@ class CoverLetterWithTextResumeRequest(BaseModel):
     jd: str  # Job description
     additional_instructions: str = ""
     tone: str = "Professional"
+    layout_format: Optional[str] = Field(None, alias="layoutFormat")
     address: str = ""  # City, State
     phone_number: str = ""
     reasoning_effort: Optional[str] = None  # Writing-style slider: low / medium / high

@@ -1,0 +1,19 @@
+{
+  "formats": [
+    {
+      "id": "standard-paragraph",
+      "name": "Standard Paragraph",
+      "description": "Use clear paragraph structure with professional spacing. Prefer short paragraphs over dense blocks. Avoid decorative styling."
+    },
+    {
+      "id": "concise-bullets",
+      "name": "Concise Bullets",
+      "description": "Use bullet points and concise language. Keep sentences short and scannable. Emphasize measurable outcomes in compact form."
+    },
+    {
+      "id": "colorful-visual",
+      "name": "Colorful Visual",
+      "description": "Allow the letter to be visually colorful and engaging. Utilize bold colors and fonts (and sizes) to make the letter more engaging."
+    }
+  ]
+}
