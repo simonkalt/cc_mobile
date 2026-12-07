@@ -350,6 +350,77 @@ def _build_template_line_layout_spec(template_content: str) -> str:
     return "\n".join(parts)
 
 
+def layout_format_instruction_block(selected_layout_format: str) -> str:
+    """Layout format prompt. Empty when the user did not pick one.
+
+    Placed after the letter template so section order and visual style win
+    over a file template's line-for-line rules.
+    """
+    text = (selected_layout_format or "").strip()
+    if not text:
+        return ""
+    return f"""
+=== LAYOUT FORMAT INSTRUCTION - CRITICAL ===
+YOU MUST FOLLOW THIS LAYOUT FORMAT EXACTLY. It outranks the letter template's line order and the default letter shape:
+{text}
+
+This is separate from personality/tone. Put each section where this format says it goes. If it asks for a modern or non-standard look, apply that with [font:], [size:], and [color:] tags so the document looks different, not only the wording.
+=== END LAYOUT FORMAT INSTRUCTION ===
+"""
+
+
+def file_template_instruction_block(
+    *,
+    template_content: str,
+    selected_layout_format: str,
+    ph_line: str,
+    body_para_note: str,
+    hm_company_rule: str,
+    line_layout_spec: str,
+) -> str:
+    """File-template prompt. A selected layout format turns it into a content checklist."""
+    if (selected_layout_format or "").strip():
+        return f"""
+=== LETTER TEMPLATE - CONTENT CHECKLIST ===
+A letter template is also selected. Treat it as the set of facts and sections to cover, not as a fixed line order.
+
+The LAYOUT FORMAT INSTRUCTION controls section order, placement, fonts, sizes, and colors. When it disagrees with this template, follow the layout format. Move the name, title, summary, or contact block if the layout format says so, even when this file shows them somewhere else. Do not fall back to a standard date / addressee / Re: / body / close skeleton when the layout format asks for a different arrangement.
+
+Still include these content slots, reordered and restyled to match the layout format: {ph_line}.{body_para_note}{hm_company_rule}
+
+Reference template (content only):
+---
+{template_content}
+---
+=== END LETTER TEMPLATE ===
+"""
+    return f"""
+=== TEMPLATE STRUCTURE - MATCH LINE BREAKS EXACTLY ===
+Your "content" output MUST follow this template line-for-line so vertical layout matches the file.
+
+LAYOUT OVERRIDES (highest priority):
+- Do NOT add sender phone, email, street address, or city/state/zip lines unless the template below contains <<placeholders>> for those fields on their own lines.
+- Do NOT prepend a contact block or letterhead above the first line of the template.
+- Replace only placeholders that appear in the template; the JSON input may include address/phone for use inside body text if relevant, but not for extra header lines.
+
+RULES:
+- Your "content" output must reproduce this template line-for-line.
+- Replace <<placeholders>> with real data; keep every blank line exactly as shown.
+- Do not collapse, add, or remove blank lines.
+- For <<body paragraphs>>: write two or three short paragraphs separated by single blank lines. Do not put the whole body in one paragraph.{hm_company_rule}
+
+{line_layout_spec}
+
+TEMPLATE (copy its structure; replace placeholders with real data):
+---
+{template_content}
+---
+
+Placeholders present in this template (replace with resume/job data): {ph_line}.{body_para_note}
+=== END TEMPLATE STRUCTURE ===
+"""
+
+
 def _build_result_cache_key(payload: Dict[str, Any]) -> str:
     canonical = json.dumps(payload, sort_keys=True, ensure_ascii=True)
     return f"cover_letter:result:{_sha256_text(canonical)}"
@@ -1243,15 +1314,6 @@ YOU MUST FOLLOW THIS PERSONALITY PROFILE EXACTLY:
 Apply this personality throughout the entire cover letter. This instruction takes precedence over default writing styles.
 === END PERSONALITY PROFILE INSTRUCTION ===
 """
-    if selected_layout_format:
-        critical_instructions += f"""
-=== LAYOUT FORMAT INSTRUCTION - CRITICAL ===
-YOU MUST FOLLOW THIS LAYOUT FORMAT EXACTLY:
-{selected_layout_format}
-
-Apply this formatting guidance throughout the cover letter. This is separate from personality/tone.
-=== END LAYOUT FORMAT INSTRUCTION ===
-"""
     logger.info(
         f"Personality instruction prepared ({len(critical_instructions)} chars): {selected_profile[:100]}..."
     )
@@ -1308,11 +1370,17 @@ Apply this formatting guidance throughout the cover letter. This is separate fro
             )
             body_para_note = ""
             if any("body paragraph" in t.lower() for t in ph):
-                body_para_note = (
-                    " For <<body paragraphs>> only: write two or three short paragraphs, never one block; "
-                    "separate those paragraphs with a single blank line inside that slot. Do not add or "
-                    "remove blank lines before/after that block relative to the template."
-                )
+                if selected_layout_format:
+                    body_para_note = (
+                        " For <<body paragraphs>>: write two or three short paragraphs, never one block, "
+                        "separated by a single blank line. Place that block where the layout format says the summary or body goes."
+                    )
+                else:
+                    body_para_note = (
+                        " For <<body paragraphs>> only: write two or three short paragraphs, never one block; "
+                        "separate those paragraphs with a single blank line inside that slot. Do not add or "
+                        "remove blank lines before/after that block relative to the template."
+                    )
             hm_company_rule = ""
             if any("hiring manager" in t.lower() for t in ph) and any(
                 "company name" in t.lower() for t in ph
@@ -1321,31 +1389,14 @@ Apply this formatting guidance throughout the cover letter. This is separate fro
 - <<hiring manager>> is only for a person's name (use JSON hiring_manager). If hiring_manager is empty or unknown, use one short generic addressee on that line only (e.g. Hiring Manager or Recruiting Team)—never the company name. <<company name>> is the only line for the employer's organization name; do not duplicate the company name on the hiring-manager line.
 """
             line_layout_spec = _build_template_line_layout_spec(resolved_template_for_layout)
-            template_instruction = f"""
-=== TEMPLATE STRUCTURE - MATCH LINE BREAKS EXACTLY ===
-Your "content" output MUST follow this template line-for-line so vertical layout matches the file.
-
-LAYOUT OVERRIDES (highest priority):
-- Do NOT add sender phone, email, street address, or city/state/zip lines unless the template below contains <<placeholders>> for those fields on their own lines.
-- Do NOT prepend a contact block or letterhead above the first line of the template.
-- Replace only placeholders that appear in the template; the JSON input may include address/phone for use inside body text if relevant, but not for extra header lines.
-
-RULES:
-- Your "content" output must reproduce this template line-for-line.
-- Replace <<placeholders>> with real data; keep every blank line exactly as shown.
-- Do not collapse, add, or remove blank lines.
-- For <<body paragraphs>>: write two or three short paragraphs separated by single blank lines. Do not put the whole body in one paragraph.{hm_company_rule}
-
-{line_layout_spec}
-
-TEMPLATE (copy its structure; replace placeholders with real data):
----
-{resolved_template_for_layout}
----
-
-Placeholders present in this template (replace with resume/job data): {ph_line}.{body_para_note}
-=== END TEMPLATE STRUCTURE ===
-"""
+            template_instruction = file_template_instruction_block(
+                template_content=resolved_template_for_layout,
+                selected_layout_format=selected_layout_format,
+                ph_line=ph_line,
+                body_para_note=body_para_note,
+                hm_company_rule=hm_company_rule,
+                line_layout_spec=line_layout_spec,
+            )
             logger.info(
                 "Template structure instruction added (use_file_template_in_prompt=True, "
                 "USE_TEMPLATE_IN_PROMPT=%s)",
@@ -1355,10 +1406,10 @@ Placeholders present in this template (replace with resume/job data): {ph_line}.
         logger.debug("Template omitted from prompt (no file template in use)")
     critical_instructions = critical_instructions + template_instruction
 
-    docx_style_instruction = """
+    docx_style_instruction = f"""
 === DOCX INLINE STYLE TAGS (CRITICAL) ===
 Your JSON response still returns exactly one field: "content".
-Do not put a closing quotation mark or } at the end of the letter; those are JSON syntax around the content field, not part of the letter.
+Do not put a closing quotation mark or }} at the end of the letter; those are JSON syntax around the content field, not part of the letter.
 Inside "content", you MAY use ONLY these inline tags for run-level styling:
 - [size:Npt]text[/size]        e.g. [size:14pt]Important Title[/size]
 - [color:#RRGGBB]text[/color]  e.g. [color:#1f4e79]Company Name[/color]
@@ -1372,6 +1423,7 @@ WHEN TO USE THESE TAGS:
    - Highlight the company name or applicant name with a professional color
    - Use a subtle color on the opening paragraph
    Choose professional, complementary colors (#1f4e79 navy, #2e7d32 green, #6a1b9a purple, #c0392b red, etc.).
+{"3. A layout format is set. If it asks for a modern, non-standard, or distinctive look, you MUST use [font:], [size:], and [color:] on the contact block, headings, and the name so the letter does not look like the default template." if selected_layout_format else ""}
 
 CONTRAST AND LEGIBILITY (mandatory — letters print on white paper):
 - NEVER use white, off-white, cream, pale yellow, or other light font colors (e.g. #fff, #ffffff, #fefefe, #ffffcc, #f5f5f5). Text must stay dark and readable.
@@ -1380,7 +1432,7 @@ CONTRAST AND LEGIBILITY (mandatory — letters print on white paper):
 - If you use [color], pick dark, high-contrast colors against white or against any highlight. Do not invert to light-on-dark.
 
 Do not describe style changes in prose -- encode them with the tags above.
-Keep all line breaks and template structure rules unchanged while adding tags.
+{"If a layout format is set, follow it for section order and for fonts, sizes, and colors. Encode that look with the tags above instead of keeping the template's default styling." if selected_layout_format else "Keep all line breaks and template structure rules unchanged while adding tags."}
 === END DOCX INLINE STYLE TAGS ===
 """
     critical_instructions = critical_instructions + docx_style_instruction
@@ -1403,13 +1455,16 @@ Keep all line breaks and template structure rules unchanged while adding tags.
                     typography_instruction = f"""
 === TYPOGRAPHY BASELINE ===
 Use font-family '{font_family}', font-size {font_size}pt, and line-height {line_height} as the baseline for main body text.
-You may creatively vary font size, color, and style for lists, tables, headings, and key phrases using inline HTML (e.g. <span style='font-size:14pt'>, <span style='color:#c00000'>). Keep all text dark and high-contrast on white or on any highlight; never use white or light font colors (especially not on yellow highlight). The baseline applies to the main letter content; lists and tables can use different sizes for visual hierarchy.
+You may creatively vary font size, color, and style for lists, tables, headings, and key phrases using the DOCX inline style tags ([font:], [size:], [color:], [highlight]). Keep all text dark and high-contrast on white or on any highlight; never use white or light font colors (especially not on yellow highlight). The baseline applies to the main letter content; lists and tables can use different sizes for visual hierarchy.
+{"A layout format that asks for different fonts, sizes, or colors overrides this baseline. Use the style tags so that request is visible." if selected_layout_format else ""}
 === END TYPOGRAPHY BASELINE ===
 """
                     critical_instructions = critical_instructions + typography_instruction
                     logger.info(
                         f"Added typography baseline to prompt: fontFamily={font_family}, fontSize={font_size}pt"
                     )
+
+    critical_instructions += layout_format_instruction_block(selected_layout_format)
 
     # When USE_DOCX_COMPONENTS: ask LLM to return document as three OOXML components (word/document.xml, numbering.xml, styles.xml)
     if getattr(settings, "USE_DOCX_COMPONENTS", False):
@@ -1461,9 +1516,9 @@ Escape quotes inside JSON strings (use \\" for a literal quote). Newlines inside
     if additional_instructions and additional_instructions.strip():
         additional_instructions_text = f"""
 
-=== ADDITIONAL INSTRUCTIONS (OVERRIDE) ===
-These are the user's explicit formatting/content instructions.
-Apply them exactly. They take priority over any conflicting earlier instructions.
+=== ADDITIONAL INSTRUCTIONS ===
+Apply these instructions to facts, emphasis, and wording.
+{"They do not change section order, placement, fonts, or colors unless they explicitly say so. The layout format still controls those." if selected_layout_format else "They take priority over any conflicting earlier instructions."}
 
 {additional_instructions.strip()}
 
@@ -1541,6 +1596,8 @@ Apply them exactly. They take priority over any conflicting earlier instructions
 
     r = ""
 
+    layout_closer = layout_format_instruction_block(selected_layout_format).strip()
+
     def _build_chat_messages() -> list:
         msgs = [
             {"role": "system", "content": system_message},
@@ -1553,6 +1610,8 @@ Apply them exactly. They take priority over any conflicting earlier instructions
         if additional_instructions_text:
             msgs.append({"role": "user", "content": additional_instructions_text.strip()})
             logger.debug("Additional instructions appended to chat messages")
+        if layout_closer:
+            msgs.append({"role": "user", "content": layout_closer})
         return msgs
 
     try:
@@ -1588,6 +1647,7 @@ Apply them exactly. They take priority over any conflicting earlier instructions
                 f"{system_message}{critical_instructions}. {message}. "
                 f"Hiring Manager: {hiring_manager}. Company Name: {company_name}. Ad Source: {ad_source}"
                 f"{additional_instructions_text}"
+                f"{layout_closer}"
             )
             if additional_instructions_text:
                 logger.debug("Additional instructions appended to Gemini prompt")
@@ -1687,6 +1747,8 @@ Apply them exactly. They take priority over any conflicting earlier instructions
             if additional_instructions_text:
                 messages.append({"role": "user", "content": additional_instructions_text.strip()})
                 logger.debug("Additional instructions appended to Llama messages")
+            if layout_closer:
+                messages.append({"role": "user", "content": layout_closer})
             _log_prompt_length(llm, messages=messages)
             _write_llm_prompt_log(llm, messages=messages)
             response = ollama.chat(model=ollama_model, messages=messages)
@@ -1728,6 +1790,8 @@ Apply them exactly. They take priority over any conflicting earlier instructions
             if additional_instructions_text:
                 content_list.append({"type": "text", "text": additional_instructions_text.strip()})
                 logger.debug("Additional instructions appended to Claude messages")
+            if layout_closer:
+                content_list.append({"type": "text", "text": layout_closer})
             messages = [{"role": "user", "content": content_list}]
             _log_prompt_length(llm, system=system_message, user_content_list=content_list)
             _write_llm_prompt_log(

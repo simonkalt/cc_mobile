@@ -3,6 +3,10 @@ from __future__ import annotations
 
 import pytest
 
+from app.services.cover_letter_service import (
+    file_template_instruction_block,
+    layout_format_instruction_block,
+)
 from app.utils.layout_format_migration import (
     apply_split_to_profiles,
     migrate_user_document,
@@ -223,3 +227,40 @@ Apply this formatting guidance throughout the cover letter. This is separate fro
     assert "PERSONALITY PROFILE INSTRUCTION" in critical_instructions
     assert "LAYOUT FORMAT INSTRUCTION" in critical_instructions
     assert selected_layout_format in critical_instructions
+
+
+def test_layout_format_outranks_file_template_line_lock():
+    """A custom layout must not be pinned to the file template's line order."""
+    description = (
+        "The Name and Title go to the bottom, the summary above that, "
+        "contact info at the top. Make the font and coloring very modern."
+    )
+    template = file_template_instruction_block(
+        template_content="<<date>>\n<<hiring manager>>\n",
+        selected_layout_format=description,
+        ph_line="<<date>>, <<hiring manager>>",
+        body_para_note="",
+        hm_company_rule="",
+        line_layout_spec="LINE-BY-LINE LAYOUT",
+    )
+    layout = layout_format_instruction_block(description)
+    assert "LETTER TEMPLATE - CONTENT CHECKLIST" in template
+    assert "MATCH LINE BREAKS EXACTLY" not in template
+    assert "highest priority" not in template
+    assert "Do NOT prepend a contact block" not in template
+    assert "outranks the letter template" in layout
+    assert description in layout
+    assert "[font:]" in layout
+
+
+def test_file_template_stays_line_locked_without_layout_format():
+    template = file_template_instruction_block(
+        template_content="<<date>>\n",
+        selected_layout_format="",
+        ph_line="<<date>>",
+        body_para_note="",
+        hm_company_rule="",
+        line_layout_spec="LINE-BY-LINE LAYOUT",
+    )
+    assert "MATCH LINE BREAKS EXACTLY" in template
+    assert layout_format_instruction_block("") == ""
