@@ -10,6 +10,7 @@ import json
 import os
 import re
 import logging
+import time
 from typing import Dict, Optional, Tuple
 from urllib.parse import urlparse
 
@@ -1019,6 +1020,25 @@ def detect_captcha(html: str) -> bool:
     return False
 
 
+RATE_LIMITED_ERROR = "rate_limited"
+
+# Seconds to wait before each retry after HTTP 429. LinkedIn throttles server
+# IPs in short bursts; a brief wait usually clears it.
+RATE_LIMIT_RETRY_DELAYS = (1.5, 3.0)
+RATE_LIMIT_MAX_RETRY_AFTER = 5.0
+
+
+def _rate_limit_delay(response, default: float) -> float:
+    retry_after = response.headers.get("Retry-After") if response is not None else None
+    try:
+        seconds = float(retry_after)
+    except (TypeError, ValueError):
+        return default
+    if seconds <= 0:
+        return default
+    return min(seconds, RATE_LIMIT_MAX_RETRY_AFTER)
+
+
 def fetch_html(
     url: str, timeout: int = 10
 ) -> Tuple[Optional[str], Optional[str], Optional[bool]]:
@@ -1028,6 +1048,7 @@ def fetch_html(
     Returns:
         Tuple of (html_content, error_message, captcha_detected)
         captcha_detected is True if CAPTCHA is detected, False otherwise, None on error
+        error_message is RATE_LIMITED_ERROR when the site keeps answering HTTP 429
     """
     try:
         headers = {
@@ -1042,6 +1063,25 @@ def fetch_html(
         response = requests.get(
             url, headers=headers, timeout=timeout, allow_redirects=True
         )
+        for delay in RATE_LIMIT_RETRY_DELAYS:
+            if response.status_code != 429:
+                break
+            wait = _rate_limit_delay(response, delay)
+            logger.warning(
+                "HTTP 429 for URL: %s - retrying in %.1fs", url, wait
+            )
+            time.sleep(wait)
+            response = requests.get(
+                url, headers=headers, timeout=timeout, allow_redirects=True
+            )
+
+        if response.status_code == 429:
+            logger.warning(
+                "HTTP 429 persisted after %d retries for URL: %s",
+                len(RATE_LIMIT_RETRY_DELAYS),
+                url,
+            )
+            return None, RATE_LIMITED_ERROR, None
 
         # Try to detect encoding
         if response.encoding:
@@ -1413,7 +1453,9 @@ def extract_with_beautifulsoup(url: str) -> JobExtractionResult:
     if error or not html:
         logger.warning(f"Failed to fetch HTML: {error}")
         result = JobExtractionResult()
-        result.method = "beautifulsoup-failed"
+        result.method = (
+            "rate-limited" if error == RATE_LIMITED_ERROR else "beautifulsoup-failed"
+        )
         return result
 
     logger.info(
@@ -1699,6 +1741,21 @@ async def analyze_job_url(
                 "hiring_manager": "",
                 "extractionMethod": "error",
             }
+
+    if result.method == "rate-limited" and not html_content:
+        logger.info("Site rate limited the fetch - returning rate_limited response")
+        return {
+            "success": False,
+            "rate_limited": True,
+            "url": url,
+            "message": "The job site is limiting requests right now. Wait a minute and try again.",
+            "company": "Not specified",
+            "job_title": "Not specified",
+            "ad_source": ad_source,
+            "full_description": "Not specified",
+            "hiring_manager": "",
+            "extractionMethod": "rate-limited",
+        }
 
     # Step 2: If BeautifulSoup didn't get complete data, try Claude Haiku 4.5
     if not result.is_complete and use_llm_fallback:
