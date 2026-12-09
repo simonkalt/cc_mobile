@@ -49,6 +49,9 @@ from app.utils.template_plain_text_spacing import finalize_plain_text_for_docx
 from app.utils.llm_utils import (
     load_system_prompt,
     normalize_llm_name,
+    resolve_anthropic_model,
+    resolve_gemini_model,
+    gemini_api_key,
 )
 from app.utils.llm_letter_json import (
     parse_llm_response_json,
@@ -65,12 +68,6 @@ from app.utils.grok_client import (
     grok_chat_completions,
     is_grok_model,
     resolve_grok_api_key_from_dotenv,
-)
-from app.utils.openrouter_client import (
-    canonicalize_app_model,
-    openrouter_chat,
-    openrouter_configured,
-    use_openrouter,
 )
 from app.services.user_service import (
     get_user_by_id,
@@ -1710,29 +1707,10 @@ Apply these instructions to facts, emphasis, and wording.
             timing.checkpoint("llm_call_start")
 
         is_llama = llm == "Llama" or llm == ollama_model or llm == "llama3.2"
-        cloud_via_openrouter = (
-            not is_llama and use_openrouter() and openrouter_configured()
-        )
+        gemini_model = None if is_llama else resolve_gemini_model(llm)
 
-        if cloud_via_openrouter:
-            app_model = canonicalize_app_model(llm)
-            messages = _build_chat_messages()
-            _log_prompt_length(llm, messages=messages)
-            _write_llm_prompt_log(llm, messages=messages)
-            r = openrouter_chat(
-                app_model=app_model,
-                messages=messages,
-                max_tokens=max_output_tokens_for_model(app_model),
-                reasoning_effort=reasoning_effort,
-            )
-            logger.info(
-                "OpenRouter response length: %s characters (app_model=%s)",
-                len(r or ""),
-                app_model,
-            )
-
-        # Map model names to display names for compatibility (direct providers)
-        elif llm == "Gemini" or llm == "gemini-2.5-flash":
+        # Direct provider APIs. Balanced is Gemini (gemini-3.8-flash).
+        if gemini_model:
             # Include personality instruction prominently at the start
             msg = (
                 f"{system_message}{critical_instructions}. {message}. "
@@ -1742,22 +1720,24 @@ Apply these instructions to facts, emphasis, and wording.
             )
             if additional_instructions_text:
                 logger.debug("Additional instructions appended to Gemini prompt")
-            if not GOOGLE_AVAILABLE or not settings.GEMINI_API_KEY:
+            gemini_key = gemini_api_key()
+            if not GOOGLE_AVAILABLE or not gemini_key:
                 raise ValueError("Google Generative AI not available or API key not set")
-            client = genai.Client(api_key=settings.GEMINI_API_KEY)
+            client = genai.Client(api_key=gemini_key)
 
             # Configure generation to ensure complete JSON response
             generation_config = {
                 "temperature": 0.7,
                 "top_p": 0.95,
                 "top_k": 40,
-                "max_output_tokens": max_output_tokens_for_model("gemini-2.5-flash"),
+                "max_output_tokens": max_output_tokens_for_model(gemini_model),
             }
 
             _log_prompt_length(llm, full_text=msg)
             _write_llm_prompt_log(llm, full_text=msg)
+            logger.info("Gemini chat: model=%s", gemini_model)
             response = client.models.generate_content(
-                model="gemini-2.5-flash",
+                model=gemini_model,
                 contents=msg,
                 config=generation_config,
             )
@@ -1813,7 +1793,7 @@ Apply these instructions to facts, emphasis, and wording.
             messages_list = _build_chat_messages()
             _log_prompt_length(llm, messages=messages_list)
             _write_llm_prompt_log(llm, messages=messages_list)
-            r = grok_chat_completions(messages_list)
+            r = grok_chat_completions(messages_list, model=llm)
 
         elif is_llama:
             if not OLLAMA_AVAILABLE:
@@ -1845,23 +1825,9 @@ Apply these instructions to facts, emphasis, and wording.
             response = ollama.chat(model=ollama_model, messages=messages)
             r = response["message"]["content"]
 
-        elif (
-            llm == "Claude"
-            or llm == claude_model
-            or llm == "claude-sonnet-4-20250514"
-            or llm == "Claude Haiku"
-            or llm == claude_haiku_model
-            or llm == "claude-haiku-4-5-20251001"
-        ):
+        elif (resolved_anthropic_model := resolve_anthropic_model(llm)):
             if not ANTHROPIC_AVAILABLE or not settings.ANTHROPIC_API_KEY:
                 raise ValueError("Anthropic not available or API key not set")
-            resolved_anthropic_model = (
-                claude_haiku_model
-                if llm == "Claude Haiku"
-                or llm == claude_haiku_model
-                or llm == "claude-haiku-4-5-20251001"
-                else claude_model
-            )
             client = anthropic.Anthropic(api_key=settings.ANTHROPIC_API_KEY)
             content_list = [
                 {

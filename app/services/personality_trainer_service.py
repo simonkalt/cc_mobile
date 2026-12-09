@@ -703,18 +703,57 @@ def transcribe_audio(audio_bytes: bytes, filename: str, content_type: str) -> tu
 
 def chat_completion(model: str, messages: list[dict]) -> str:
     from app.utils.grok_client import grok_chat_completions, is_grok_model
-    from app.utils.openrouter_client import openrouter_chat, openrouter_configured, use_openrouter
+    from app.utils.llm_utils import (
+        gemini_api_key,
+        resolve_anthropic_model,
+        resolve_gemini_model,
+    )
 
-    if use_openrouter() and openrouter_configured():
-        return openrouter_chat(
-            app_model=model,
-            messages=messages,
-            temperature=0.3,
-            max_tokens=1500,
-            timeout=120,
+    gemini_model = resolve_gemini_model(model)
+    if gemini_model:
+        key = gemini_api_key()
+        if not key:
+            raise TrainerError("Scoring is not configured", 503)
+        from google import genai
+
+        client = genai.Client(api_key=key)
+        prompt = "\n\n".join(
+            f"{item.get('role', 'user')}: {item.get('content', '')}" for item in messages
         )
+        response = client.models.generate_content(model=gemini_model, contents=prompt)
+        return response.text or ""
+
+    anthropic_model = resolve_anthropic_model(model)
+    if anthropic_model:
+        api_key = (settings.ANTHROPIC_API_KEY or "").strip()
+        if not api_key:
+            raise TrainerError("Scoring is not configured", 503)
+        import anthropic
+
+        client = anthropic.Anthropic(api_key=api_key)
+        system_parts = [
+            item.get("content", "")
+            for item in messages
+            if item.get("role") == "system"
+        ]
+        user_messages = [
+            {"role": item.get("role", "user"), "content": item.get("content", "")}
+            for item in messages
+            if item.get("role") != "system"
+        ]
+        response = client.messages.create(
+            model=anthropic_model,
+            system="\n\n".join(system_parts),
+            messages=user_messages or [{"role": "user", "content": ""}],
+            max_tokens=1500,
+            temperature=0.3,
+        )
+        return response.content[0].text or ""
+
     if is_grok_model(model) or (model or "").strip().lower() == "grok":
-        return grok_chat_completions(messages, temperature=0.3, max_tokens=1500, timeout=120)
+        return grok_chat_completions(
+            messages, model=model, temperature=0.3, max_tokens=1500, timeout=120
+        )
     api_key = (settings.OPENAI_API_KEY or "").strip()
     if not api_key:
         raise TrainerError("Scoring is not configured", 503)

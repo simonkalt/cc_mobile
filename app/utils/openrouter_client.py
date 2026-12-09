@@ -55,8 +55,8 @@ _DISPLAY_ALIASES: dict[str, str] = {
 
 
 def use_openrouter() -> bool:
-    """True when cloud LLMs should go through OpenRouter."""
-    return (settings.LLM_PROVIDER or "openrouter").strip().lower() != "direct"
+    """Cloud LLMs use each provider's API. OpenRouter is not a generation path."""
+    return False
 
 
 def openrouter_configured() -> bool:

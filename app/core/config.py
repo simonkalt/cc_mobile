@@ -255,8 +255,8 @@ class Settings:
     LLM_CONFIG_PATH: Path = Path(__file__).parent.parent.parent / "llms-config.json"
     # Canonical model list + default for new users (see llm-models-registry.json; override via LLM_MODELS_REGISTRY_PATH)
     LLM_MODELS_REGISTRY_PATH: Path = Path(__file__).parent.parent.parent / "llm-models-registry.json"
-    # "openrouter" (default) routes cloud models via OpenRouter; "direct" keeps per-provider SDKs
-    LLM_PROVIDER: str = (os.getenv("LLM_PROVIDER") or "openrouter").strip().lower()
+    # Retired. Cover letters and other cloud calls use each provider's API.
+    LLM_PROVIDER: str = (os.getenv("LLM_PROVIDER") or "direct").strip().lower()
     OPENROUTER_BASE_URL: str = (
         (os.getenv("OPENROUTER_BASE_URL") or "").strip()
         or "https://openrouter.ai/api/v1"

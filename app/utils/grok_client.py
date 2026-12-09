@@ -8,7 +8,7 @@ import os
 from typing import Any, Optional
 
 from app.core.config import settings
-from app.utils.grok_models import GROK_MODEL_ID, is_grok_model
+from app.utils.grok_models import GROK_MODEL_ID, is_grok_model, resolve_grok_model
 
 logger = logging.getLogger(__name__)
 
@@ -23,6 +23,7 @@ def resolve_grok_api_key() -> Optional[str]:
 def grok_chat_completions(
     messages: list[dict[str, Any]],
     *,
+    model: Optional[str] = None,
     temperature: Optional[float] = None,
     max_tokens: Optional[int] = None,
     timeout: int = 3600,
@@ -37,7 +38,11 @@ def grok_chat_completions(
     if not api_key:
         raise ValueError("XAI_API_KEY is not set")
 
-    model = (os.getenv("GROK_MODEL_ID") or GROK_MODEL_ID).strip()
+    model = (
+        resolve_grok_model(model)
+        if (model or "").strip()
+        else (os.getenv("GROK_MODEL_ID") or GROK_MODEL_ID).strip()
+    )
     if max_tokens is None:
         from app.utils.llm_token_limits import max_output_tokens_for_model
 
