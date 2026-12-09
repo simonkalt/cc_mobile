@@ -637,6 +637,11 @@ def create_user_from_registration_data(
         app_settings["personalityProfiles"] = _load_default_personality_profiles()
     if not app_settings.get("layoutFormats"):
         app_settings["layoutFormats"] = _load_default_layout_formats()
+    selected_model = app_settings.get("selectedModel")
+    if not isinstance(selected_model, str) or not selected_model.strip():
+        app_settings["selectedModel"] = (
+            get_default_model_name_from_registry() or "claude-haiku-4-5"
+        )
     preferences["appSettings"] = app_settings
 
     sms_opt_value = _normalize_sms_opt_value(registration_data)
