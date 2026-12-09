@@ -3,7 +3,6 @@ User API routes
 """
 import logging
 from datetime import UTC, datetime
-import time
 from typing import Any, Dict
 
 from fastapi import APIRouter, status, Depends, HTTPException, Request, Body
@@ -17,7 +16,7 @@ from app.core.auth import (
     _verify_token,
     assert_token_not_invalidated,
 )
-from app.core.config import settings
+from app.core.session_activity import assert_session_active_and_touch
 from app.db.mongodb import get_collection, is_connected
 from app.utils.user_helpers import USERS_COLLECTION
 
@@ -57,7 +56,7 @@ from app.services.user_service import (
     update_user,
     delete_user,
     login_user,
-    _make_signed_token,
+    issue_user_access_token,
 )
 
 logger = logging.getLogger(__name__)
@@ -122,21 +121,10 @@ async def refresh_token_endpoint(request: RefreshTokenRequest):
             detail="Invalid refresh token",
         )
     assert_token_not_invalidated(user_id, payload)
-    now = int(time.time())
-    access_ttl_seconds = 24 * 60 * 60
-    access_payload = {
-        "sub": user_id,
-        "email": payload.get("email", ""),
-        "type": "access",
-        "iat": now,
-        "exp": now + access_ttl_seconds,
-    }
-    if settings.JWT_ISSUER:
-        access_payload["iss"] = settings.JWT_ISSUER
-    if settings.JWT_AUDIENCE:
-        access_payload["aud"] = settings.JWT_AUDIENCE
-    jwt_secret = settings.JWT_SECRET
-    new_access_token = _make_signed_token(access_payload, jwt_secret)
+    assert_session_active_and_touch(user_id)
+    new_access_token, _ttl = issue_user_access_token(
+        user_id, payload.get("email", "")
+    )
     return RefreshTokenResponse(access_token=new_access_token, token_type="bearer")
 
 

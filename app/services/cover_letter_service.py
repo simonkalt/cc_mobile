@@ -350,6 +350,82 @@ def _build_template_line_layout_spec(template_content: str) -> str:
     return "\n".join(parts)
 
 
+_DEFAULT_PAGE_SIZE = {"width": 8.5, "height": 11.0}
+_DEFAULT_MARGINS = {"top": 1.0, "right": 0.75, "bottom": 0.25, "left": 0.75}
+
+
+def _positive_float(value: Any, default: float) -> float:
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return default
+    if number <= 0:
+        return default
+    return number
+
+
+def resolve_page_geometry(
+    print_properties: Optional[dict] = None,
+    user_ctx: Optional[dict] = None,
+) -> dict:
+    """Paper size and margins for the letter prompt.
+
+    Request print settings win, then the user's saved print settings, then
+    US Letter with the app's default margins.
+    """
+    props = print_properties if isinstance(print_properties, dict) and print_properties else None
+    if props is None and isinstance(user_ctx, dict):
+        preferences = user_ctx.get("preferences")
+        app_settings = (
+            preferences.get("appSettings") if isinstance(preferences, dict) else None
+        )
+        saved = (
+            app_settings.get("printProperties")
+            if isinstance(app_settings, dict)
+            else None
+        )
+        if isinstance(saved, dict) and saved:
+            props = saved
+    props = props or {}
+    margins_in = props.get("margins") if isinstance(props.get("margins"), dict) else {}
+    page_in = props.get("pageSize") if isinstance(props.get("pageSize"), dict) else {}
+    margins = {
+        side: _positive_float(margins_in.get(side), _DEFAULT_MARGINS[side])
+        for side in ("top", "right", "bottom", "left")
+    }
+    page = {
+        "width": _positive_float(page_in.get("width"), _DEFAULT_PAGE_SIZE["width"]),
+        "height": _positive_float(page_in.get("height"), _DEFAULT_PAGE_SIZE["height"]),
+    }
+    font_size = _positive_float(props.get("fontSize"), 12.0)
+    usable = page["width"] - margins["left"] - margins["right"]
+    if usable < 1:
+        usable = 1.0
+    # A full-width rule glyph is about one em (the font size).
+    char_budget = max(12, int(usable * 72 / font_size))
+    return {
+        "margins": margins,
+        "pageSize": page,
+        "fontSize": font_size,
+        "usableWidthInches": round(usable, 2),
+        "ruleCharBudget": char_budget,
+    }
+
+
+def page_geometry_instruction_block(geometry: dict) -> str:
+    """Tell the model the text column so decorative rules do not cross the margins."""
+    margins = geometry["margins"]
+    page = geometry["pageSize"]
+    return f"""
+=== PAGE GEOMETRY - DECORATIVE RULES MUST FIT ===
+Paper size: {page["width"]}in wide by {page["height"]}in tall.
+Margins in inches: top {margins["top"]}, right {margins["right"]}, bottom {margins["bottom"]}, left {margins["left"]}.
+Usable line width: {geometry["usableWidthInches"]} inches.
+Body font size is about {geometry["fontSize"]}pt. A decorative rule (a line of ━, ─, ═, —, -, _, =, *, or similar characters) must stay on ONE line inside that width. Use at most {geometry["ruleCharBudget"]} of those characters. Do not emit a rule that runs into the margins or wraps onto a second line. A short rule is better than a full-width character line. This limit overrides a layout format that asks for a longer divider.
+=== END PAGE GEOMETRY ===
+"""
+
+
 def layout_format_instruction_block(selected_layout_format: str) -> str:
     """Layout format prompt. Empty when the user did not pick one.
 
@@ -851,6 +927,7 @@ def get_job_info(
     letter_template_auto_pick: Optional[bool] = None,
     reasoning_effort: Optional[str] = None,
     layout_format: Optional[str] = None,
+    print_properties: Optional[dict] = None,
 ):
     """
     Generate cover letter based on job information using specified LLM.
@@ -861,6 +938,8 @@ def get_job_info(
         user_email: Optional user email to access custom personality profiles
         is_plain_text: If True, skip all file processing (S3, local files, base64) and treat resume as plain text
         layout_format: Optional layout format name or id from user preferences
+        print_properties: Optional margins, page size, and font from the request.
+            Used to tell the model how wide a decorative rule may be.
     """
     # Reuse already-resolved authenticated user when available.
     if current_user:
@@ -1465,6 +1544,17 @@ You may creatively vary font size, color, and style for lists, tables, headings,
                     )
 
     critical_instructions += layout_format_instruction_block(selected_layout_format)
+    page_geometry = resolve_page_geometry(print_properties, user_ctx if isinstance(user_ctx, dict) else None)
+    critical_instructions += page_geometry_instruction_block(page_geometry)
+    logger.info(
+        "Page geometry added to prompt: %sin x %sin, margins L%s R%s, usable %sin, rule budget %s",
+        page_geometry["pageSize"]["width"],
+        page_geometry["pageSize"]["height"],
+        page_geometry["margins"]["left"],
+        page_geometry["margins"]["right"],
+        page_geometry["usableWidthInches"],
+        page_geometry["ruleCharBudget"],
+    )
 
     # When USE_DOCX_COMPONENTS: ask LLM to return document as three OOXML components (word/document.xml, numbering.xml, styles.xml)
     if getattr(settings, "USE_DOCX_COMPONENTS", False):
@@ -1553,7 +1643,8 @@ Apply these instructions to facts, emphasis, and wording.
             "xai_model": xai_model,
             "ollama_model": ollama_model,
             "template_pref": _template_preference_cache_fragment(user_ctx),
-            "prompt_version": "v4-simplified",
+            "page_geometry": page_geometry,
+            "prompt_version": "v5-page-geometry",
         }
     )
     cached_result = _get_cached_result(result_cache_key)

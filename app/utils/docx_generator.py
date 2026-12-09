@@ -660,6 +660,54 @@ def _map_highlight_to_docx_index(value: str):
     return WD_COLOR_INDEX.YELLOW
 
 
+# Glyphs used as decorative rules. A line made only of these (and spaces)
+# is drawn as a paragraph border so it cannot run past the page margins.
+_DIVIDER_CHARS = set(
+    "-_=~*|"
+    "\u00b7\u2022\u2012\u2013\u2014\u2015\u2500\u2501\u2550\u00af\u203e\uff3f\u3030"
+)
+_MIN_DIVIDER_CHARS = 8
+
+
+def _joined_block_text(block: Dict) -> str:
+    parts: List[str] = []
+    for run in block.get("runs") or []:
+        if run.get("line_break"):
+            continue
+        parts.append(run.get("text") or "")
+    return "".join(parts)
+
+
+def is_decorative_divider(text: str) -> bool:
+    """True when a line is only a rule, not words with a short underscore blank."""
+    stripped = (text or "").strip()
+    if len(stripped) < _MIN_DIVIDER_CHARS:
+        return False
+    rule_count = 0
+    for char in stripped:
+        if char.isspace():
+            continue
+        if char not in _DIVIDER_CHARS:
+            return False
+        rule_count += 1
+    return rule_count >= _MIN_DIVIDER_CHARS
+
+
+def _set_paragraph_bottom_border(paragraph) -> None:
+    """Border stays inside the text column, between the page margins."""
+    if not DOCX_AVAILABLE or OxmlElement is None or qn is None:
+        return
+    p_pr = paragraph._p.get_or_add_pPr()
+    borders = OxmlElement("w:pBdr")
+    bottom = OxmlElement("w:bottom")
+    bottom.set(qn("w:val"), "single")
+    bottom.set(qn("w:sz"), "12")
+    bottom.set(qn("w:space"), "1")
+    bottom.set(qn("w:color"), "666666")
+    borders.append(bottom)
+    p_pr.append(borders)
+
+
 def _plain_text_to_blocks(text: str) -> List[Dict]:
     """
     One input line = one Word paragraph (<w:p>). Empty lines become empty paragraphs so
@@ -1001,6 +1049,13 @@ def build_docx_from_content(
     logger.info("DOCX: starting paragraph/run construction")
     list_number = 0
     for block in blocks:
+        if is_decorative_divider(_joined_block_text(block)):
+            p = doc.add_paragraph()
+            p.paragraph_format.space_before = Pt(0)
+            p.paragraph_format.space_after = Pt(0)
+            _set_paragraph_bottom_border(p)
+            list_number = 0
+            continue
         p = doc.add_paragraph()
         p.paragraph_format.space_after = Pt(0)
         if block["type"] == "li":

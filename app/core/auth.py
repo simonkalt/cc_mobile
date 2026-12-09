@@ -19,6 +19,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from app.constants.http_details import HTTP_DETAIL_PENDING_ACCOUNT_DELETION
 from app.core.config import settings
+from app.core.session_activity import assert_session_active_and_touch
 from app.models.user import UserResponse
 from app.services.user_service import get_user_by_id
 from app.db.mongodb import get_collection
@@ -256,12 +257,14 @@ async def get_current_user_allow_pending_account_deletion(
 
     user = get_user_by_id(user_id)
     if user.account_deletion_pending:
+        assert_session_active_and_touch(user_id)
         return user
     if not user.isActive:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="User account is inactive",
         )
+    assert_session_active_and_touch(user_id)
     return user
 
 
@@ -290,6 +293,7 @@ async def get_current_user(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="User account is inactive",
         )
+    assert_session_active_and_touch(user_id)
     return user
 
 

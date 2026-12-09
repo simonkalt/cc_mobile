@@ -143,7 +143,7 @@ class UserLoginResponse(BaseModel):
     access_token: Optional[str] = None
     refresh_token: Optional[str] = None
     token_type: Optional[str] = "bearer"
-    expires_in: Optional[int] = 86400
+    expires_in: Optional[int] = 14400
     files: List[Dict[str, Any]] = Field(
         default_factory=list,
         description="Resume files in S3 for this user; same shape as GET /api/files/list.files",

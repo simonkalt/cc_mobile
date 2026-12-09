@@ -170,9 +170,16 @@ def _append_auth_provider(
 
 
 def _touch_last_login(collection, user_id: ObjectId) -> None:
+    now = datetime.now(UTC)
     collection.update_one(
         {"_id": user_id},
-        {"$set": {"lastLogin": datetime.now(UTC), "failedLoginAttempts": 0}},
+        {
+            "$set": {
+                "lastLogin": now,
+                "failedLoginAttempts": 0,
+                "lastActivityAt": now,
+            }
+        },
     )
 
 

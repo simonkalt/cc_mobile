@@ -397,6 +397,8 @@ class Settings:
     JWT_VALIDATE_AUDIENCE: bool = os.getenv("JWT_VALIDATE_AUDIENCE", "false").lower() == "true"
     JWT_ACCESS_TOKEN_EXPIRE_MINUTES: int = _env_int("JWT_ACCESS_TOKEN_EXPIRE_MINUTES", "1440")
     JWT_REFRESH_TOKEN_EXPIRE_DAYS: int = _env_int("JWT_REFRESH_TOKEN_EXPIRE_DAYS", "30")
+    # Sliding idle window for app sessions. Access tokens use this same length.
+    SESSION_IDLE_TIMEOUT_MINUTES: int = _env_int("SESSION_IDLE_TIMEOUT_MINUTES", "240")
 
     # Print-preview/PDF behavior flags
     NUTRIENT_API_KEY: Optional[str] = os.getenv("NUTRIENT_API_KEY")

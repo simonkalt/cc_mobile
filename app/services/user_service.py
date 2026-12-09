@@ -9,7 +9,7 @@ import base64
 import hmac
 import hashlib
 from datetime import UTC, datetime
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Tuple
 from bson import ObjectId
 from fastapi import HTTPException, status
 
@@ -22,6 +22,11 @@ from app.models.user import (
 )
 from app.constants.http_details import HTTP_DETAIL_PENDING_ACCOUNT_DELETION
 from app.core.config import settings
+from app.core.session_activity import (
+    LAST_ACTIVITY_FIELD,
+    access_token_ttl_seconds,
+    refresh_token_ttl_seconds,
+)
 from app.db.mongodb import get_collection, is_connected
 from app.utils.password import hash_password, verify_password, validate_strong_password
 from app.services.personality_trainer_service import merge_ai_generated_profile
@@ -252,6 +257,32 @@ def _apply_standard_jwt_claims(payload: Dict[str, Any]) -> Dict[str, Any]:
     if settings.JWT_AUDIENCE:
         enriched["aud"] = settings.JWT_AUDIENCE
     return enriched
+
+
+def issue_user_access_token(user_id: str, email: Optional[str]) -> Tuple[str, int]:
+    """Sign an access token that expires with the idle window."""
+    now = int(time.time())
+    ttl = access_token_ttl_seconds()
+    payload = _apply_standard_jwt_claims({
+        "sub": user_id,
+        "email": email or "",
+        "type": "access",
+        "iat": now,
+        "exp": now + ttl,
+    })
+    return _make_signed_token(payload, settings.JWT_SECRET), ttl
+
+
+def issue_user_refresh_token(user_id: str, email: Optional[str]) -> str:
+    now = int(time.time())
+    payload = _apply_standard_jwt_claims({
+        "sub": user_id,
+        "email": email or "",
+        "type": "refresh",
+        "iat": now,
+        "exp": now + refresh_token_ttl_seconds(),
+    })
+    return _make_signed_token(payload, settings.JWT_SECRET)
 
 
 def register_user(user_data: UserRegisterRequest) -> UserResponse:
@@ -1088,38 +1119,20 @@ def login_user(login_data: UserLoginRequest) -> UserLoginResponse:
         {
             "$set": {
                 "lastLogin": datetime.now(UTC),
-                "failedLoginAttempts": 0
+                "failedLoginAttempts": 0,
+                LAST_ACTIVITY_FIELD: datetime.now(UTC),
             }
         }
     )
     
     logger.info(f"User logged in: {login_data.email}")
 
-    # Generate token fields expected by existing frontend contract.
-    # NOTE: Tokens are currently not validated by backend routes in this repo.
-    now = int(time.time())
-    access_ttl_seconds = 24 * 60 * 60
-    refresh_ttl_seconds = 30 * 24 * 60 * 60
-    jwt_secret = settings.JWT_SECRET
+    # Generate token fields expected by the frontend contract.
     user_id = str(user["_id"])
-
-    access_payload = _apply_standard_jwt_claims({
-        "sub": user_id,
-        "email": user.get("email"),
-        "type": "access",
-        "iat": now,
-        "exp": now + access_ttl_seconds,
-    })
-    refresh_payload = _apply_standard_jwt_claims({
-        "sub": user_id,
-        "email": user.get("email"),
-        "type": "refresh",
-        "iat": now,
-        "exp": now + refresh_ttl_seconds,
-    })
-
-    access_token = _make_signed_token(access_payload, jwt_secret)
-    refresh_token = _make_signed_token(refresh_payload, jwt_secret)
+    access_token, access_ttl_seconds = issue_user_access_token(
+        user_id, user.get("email")
+    )
+    refresh_token = issue_user_refresh_token(user_id, user.get("email"))
 
     files_list = list_user_resume_files_for_login(user_id)
 
@@ -1416,28 +1429,11 @@ def build_login_response_from_user_doc(
     message: str = "Login successful",
 ) -> UserLoginResponse:
     """Issue JWT-shaped tokens and user payload (same contract as password login)."""
-    now = int(time.time())
-    access_ttl_seconds = 24 * 60 * 60
-    refresh_ttl_seconds = 30 * 24 * 60 * 60
     user_id = str(user_doc["_id"])
-
-    access_payload = _apply_standard_jwt_claims({
-        "sub": user_id,
-        "email": user_doc.get("email"),
-        "type": "access",
-        "iat": now,
-        "exp": now + access_ttl_seconds,
-    })
-    refresh_payload = _apply_standard_jwt_claims({
-        "sub": user_id,
-        "email": user_doc.get("email"),
-        "type": "refresh",
-        "iat": now,
-        "exp": now + refresh_ttl_seconds,
-    })
-
-    access_token = _make_signed_token(access_payload, settings.JWT_SECRET)
-    refresh_token = _make_signed_token(refresh_payload, settings.JWT_SECRET)
+    access_token, access_ttl_seconds = issue_user_access_token(
+        user_id, user_doc.get("email")
+    )
+    refresh_token = issue_user_refresh_token(user_id, user_doc.get("email"))
     files_list = list_user_resume_files_for_login(user_id)
 
     return UserLoginResponse(

@@ -326,6 +326,7 @@ async def handle_job_info(
             letter_template_index=request.letter_template_index,
             letter_template_auto_pick=request.letter_template_auto_pick,
             reasoning_effort=request.reasoning_effort,
+            print_properties=request.print_properties,
         )
         timing.checkpoint("get_job_info_done")
         logger.info("get_job_info() completed for /api/job-info")
@@ -411,6 +412,7 @@ async def generate_cover_letter_with_text_resume(
             letter_template_index=request.letter_template_index,
             letter_template_auto_pick=request.letter_template_auto_pick,
             reasoning_effort=request.reasoning_effort,
+            print_properties=request.print_properties,
         )
         timing.checkpoint("get_job_info_done")
         logger.info("get_job_info() completed for /api/cover-letter/generate-with-text-resume")
@@ -567,6 +569,7 @@ async def handle_chat(
                 letter_template_index=job_request.letter_template_index,
                 letter_template_auto_pick=job_request.letter_template_auto_pick,
                 reasoning_effort=job_request.reasoning_effort,
+                print_properties=job_request.print_properties,
             )
             timing.checkpoint("get_job_info_done")
             payload = _normalize_generation_response(result, job_request)
