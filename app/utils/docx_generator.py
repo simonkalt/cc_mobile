@@ -410,10 +410,23 @@ def _normalize_spaced_markdown_emphasis(text: str) -> str:
     """
     Normalize loose LLM emphasis markers like "* * text * *" into "**text**".
     Supports both asterisk and underscore variants.
+
+    Gemini 3 (Balanced) often wraps bold in an extra italic pair:
+    ``* **Name** *``. That must collapse to ``**Name**`` before the
+    spaced-star rules run, or leftover asterisks show in the letter.
     """
     if not text:
         return ""
     s = text
+    # "* **Name** *" and "***Name***" -> "**Name**"
+    s = re.sub(r"(?<!\*)\*\s*\*\*(.+?)\*\*\s*\*(?!\*)", r"**\1**", s)
+    s = re.sub(r"(?<!\*)\*\*\*(.+?)\*\*\*(?!\*)", r"**\1**", s)
+    # "* [highlight]**Heading**[/highlight] *" -> keep the tagged heading
+    s = re.sub(
+        r"(?<!\*)\*\s+(\[[^\]]+\].+?\[/[^\]]+\])\s+\*(?!\*)",
+        r"\1",
+        s,
+    )
     # Convert "* * text * *" -> "**text**"
     s = re.sub(r"(?<!\*)\*\s+\*\s*(.+?)\s*\*\s+\*(?!\*)", r"**\1**", s)
     # Convert "* text * *" -> "**text**" (common malformed bold closer)
@@ -952,6 +965,8 @@ def build_docx_from_content(
                         break
                     t = t2
                 t = t.replace("**", "").replace("__", "")
+                if t.strip() in ("*", "* *"):
+                    t = ""
                 run["text"] = t
 
     # Convert bullet/number prefixes to Word native list styles (List Bullet / List Number)
