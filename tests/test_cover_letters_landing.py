@@ -27,6 +27,9 @@ class TestCoverLettersLanding(unittest.TestCase):
         self.assertIn("support@saimonsoft.com", resp.text)
         self.assertIn("+1-702-760-7526", resp.text)
         self.assertIn("Las Vegas", resp.text)
+        self.assertIn("hospitality, work, and everyday", resp.text)
+        self.assertIn("GoConcierge", resp.text)
+        self.assertIn('href="/founder"', resp.text)
         self.assertNotEqual(resp.headers.get("location"), "/cover-letters?utm_source=test")
 
     def test_marriage_minded_coming_soon(self):
@@ -35,6 +38,19 @@ class TestCoverLettersLanding(unittest.TestCase):
         self.assertIn("Coming soon", resp.text)
         self.assertIn("MM-Logo-A.png", resp.text)
         self.assertIn("Marriage Minded", resp.text)
+
+    def test_founder_bio(self):
+        resp = self.client.get("/founder")
+        self.assertEqual(resp.status_code, 200)
+        self.assertIn("Simon Kaltgrad", resp.text)
+        self.assertIn("simon-kaltgrad.jpg", resp.text)
+        self.assertIn("GoConcierge", resp.text)
+        self.assertIn("UrVenue", resp.text)
+
+    def test_founder_trailing_slash(self):
+        resp = self.client.get("/founder/")
+        self.assertEqual(resp.status_code, 200)
+        self.assertIn("Simon Kaltgrad", resp.text)
 
     def test_marriage_minded_trailing_slash(self):
         resp = self.client.get("/marriage-minded/")

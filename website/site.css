@@ -547,6 +547,27 @@ a {
   margin-bottom: 2rem;
 }
 
+.company-prose {
+  max-width: 40rem;
+  margin-top: -1rem;
+  color: var(--ink);
+  font-size: 1.05rem;
+  line-height: 1.7;
+}
+
+.company-prose p + p {
+  margin-top: 1rem;
+}
+
+.company-prose a {
+  font-weight: 700;
+  text-decoration: none;
+}
+
+.company-prose a:hover {
+  text-decoration: underline;
+}
+
 .product-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -706,6 +727,66 @@ a {
   margin-bottom: 8px;
 }
 
+.founder-page {
+  display: flex;
+  flex-direction: column;
+  min-height: 100vh;
+}
+
+.founder-main {
+  flex: 1;
+}
+
+.founder-bio {
+  display: grid;
+  grid-template-columns: 240px minmax(0, 1fr);
+  gap: 36px 40px;
+  align-items: start;
+  max-width: 920px;
+  margin: 0 auto;
+  padding: 48px 24px 64px;
+}
+
+.founder-portrait {
+  width: 240px;
+  height: 300px;
+  object-fit: cover;
+  object-position: center 20%;
+  border-radius: 16px;
+  display: block;
+}
+
+.founder-copy h1 {
+  font-family: var(--font-display);
+  font-size: clamp(2rem, 4vw, 3rem);
+  color: var(--forest);
+  letter-spacing: -0.02em;
+  line-height: 1.15;
+  margin-bottom: 0.35rem;
+}
+
+.founder-copy .founder-role {
+  color: var(--muted);
+  font-weight: 600;
+  font-size: 1.05rem;
+  margin-bottom: 1.25rem;
+}
+
+.founder-copy p {
+  color: var(--ink);
+  font-size: 1.05rem;
+  line-height: 1.7;
+  max-width: 40rem;
+}
+
+.founder-copy p + p {
+  margin-top: 1rem;
+}
+
+.founder-copy .founder-role + p {
+  margin-top: 0;
+}
+
 @media (max-width: 720px) {
   .page-card {
     padding: 24px 18px;
@@ -722,5 +803,15 @@ a {
 
   .company-hero-inner {
     padding: 40px 20px 48px;
+  }
+
+  .founder-bio {
+    grid-template-columns: 1fr;
+    padding: 36px 20px 48px;
+  }
+
+  .founder-portrait {
+    width: min(240px, 70vw);
+    height: calc(min(240px, 70vw) * 1.25);
   }
 }

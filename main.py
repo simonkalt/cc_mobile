@@ -1122,6 +1122,17 @@ def marriage_minded_coming_soon():
     )
 
 
+@app.get("/founder", include_in_schema=False)
+@app.get("/founder/", include_in_schema=False)
+def founder_bio():
+    """Founder bio summary."""
+    return _serve_website_html(
+        "founder",
+        "index.html",
+        not_found_detail="Founder page not found",
+    )
+
+
 @app.get("/favicon.ico", include_in_schema=False)
 def favicon():
     """Browsers request /favicon.ico by default; static assets live under /website/."""
