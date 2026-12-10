@@ -38,3 +38,17 @@ def test_bold_italic_parser_does_not_leave_stars():
     runs = _bold_italic_to_runs(_normalize_spaced_markdown_emphasis("* **PROVEN VENUE** *"))
     assert "*" not in _joined(runs)
     assert any(run.get("bold") for run in runs)
+
+
+def test_visible_preview_asterisks_are_stripped():
+    raw = ". * SIMON KALTGRAD * *"
+    text = _joined(_plain_line_to_runs(raw))
+    assert "*" not in text
+    assert "SIMON KALTGRAD" in text
+
+
+def test_size_tagged_name_has_no_stars():
+    raw = "[size:18pt]* **SIMON KALTGRAD** *[/size]"
+    text = _joined(_plain_line_to_runs(raw))
+    assert "*" not in text
+    assert "SIMON KALTGRAD" in text

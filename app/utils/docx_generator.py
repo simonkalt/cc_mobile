@@ -442,6 +442,15 @@ def _normalize_spaced_markdown_emphasis(text: str) -> str:
     return s
 
 
+def _strip_orphan_markdown_asterisks(text: str) -> str:
+    """Remove leftover * tokens after bold/italic was applied or failed to pair."""
+    if not text or "*" not in text:
+        return text
+    t = re.sub(r"(?:(?<=^)|(?<=[\s.,;:•]))\*+(?=[\s.,;:]|$)", "", text)
+    t = re.sub(r" {2,}", " ", t)
+    return t
+
+
 # Max length of a single tag [...] we will parse; beyond this we treat as literal (no hang).
 _MAX_TAG_LEN = 120
 
@@ -619,7 +628,21 @@ def _plain_line_to_runs(line: str) -> List[Dict]:
             runs.append(run)
     if not runs:
         return [{"text": _strip_style_tags_from_plain(line), "bold": False, "italic": False}]
-    return runs
+    cleaned = []
+    for i, run in enumerate(runs):
+        run = dict(run)
+        t = run.get("text") or ""
+        if i == 0:
+            bullet = re.match(r"^(\s*[\-\*\+]\s+)(.*)$", t)
+            if bullet:
+                run["text"] = bullet.group(1) + _strip_orphan_markdown_asterisks(
+                    bullet.group(2)
+                )
+                cleaned.append(run)
+                continue
+        run["text"] = _strip_orphan_markdown_asterisks(t)
+        cleaned.append(run)
+    return cleaned
 
 
 # Max line length for full style/markdown parsing. Longer lines use stripped plain text only.
@@ -967,6 +990,8 @@ def build_docx_from_content(
                 t = t.replace("**", "").replace("__", "")
                 if t.strip() in ("*", "* *"):
                     t = ""
+                else:
+                    t = _strip_orphan_markdown_asterisks(t)
                 run["text"] = t
 
     # Convert bullet/number prefixes to Word native list styles (List Bullet / List Number)
