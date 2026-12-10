@@ -30,6 +30,13 @@ class TestCoverLettersLanding(unittest.TestCase):
         self.assertIn("hospitality, work, and everyday", resp.text)
         self.assertIn("GoConcierge", resp.text)
         self.assertIn('href="/founder"', resp.text)
+        self.assertIn(">with<", resp.text)
+        self.assertIn("Smart CRM", resp.text)
+        self.assertIn("Roaming Desk Companion", resp.text)
+        self.assertIn("Roaming Guest Companion", resp.text)
+        self.assertIn("Guest profiles travel with the guest!", resp.text)
+        self.assertIn("optional module inside globalconcierge", resp.text)
+        self.assertEqual(resp.text.count("https://www.globalconcierge-ai.com/"), 2)
         self.assertNotEqual(resp.headers.get("location"), "/cover-letters?utm_source=test")
 
     def test_marriage_minded_coming_soon(self):
