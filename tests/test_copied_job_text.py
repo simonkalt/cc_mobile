@@ -1,0 +1,125 @@
+"""Copied Indeed text has no job-posting DOM, so selectors used to miss it."""
+
+import html
+import unittest
+
+from job_url_analyzer import extract_from_html, parse_copied_job_text
+
+INDEED_URL = (
+    "https://www.indeed.com/viewjob?jk=635ec68e13a48a82&from=shareddesktop_copy"
+)
+
+# Header is the Indeed copy that was failing. The body is the same posting,
+# shortened, and still long enough to be a real description.
+PASTE = """Director of Innovation and Technology
+The Siemon Company
+\u00b7
+4.1
+Remote
+Remote
+
+Apply on company site
+
+
+Job details
+Pay information not provided
+Remote
+Full job description
+Posted: December 15, 2026
+Location: Remote
+POSITION PURPOSE:
+
+This position provides leadership for Siemon's global innovation and technology activities. The Director of Innovation and Technology is responsible for developing and maintaining an integrated innovation roadmap that connects corporate strategy, customer and market needs, product roadmaps, industry standards, emerging technologies, intellectual property, and engineering execution.
+
+This individual will identify and assess technologies that can create differentiated value for Siemon in data center, enterprise, industrial, and adjacent markets.
+
+QUALIFICATIONS:
+
+BS degree in Engineering, Applied Science, Computer Science, or a related technical discipline required. Advanced technical degree preferred. Ten or more years of experience in engineering, R&D, product management, technology strategy, or innovation leadership.
+
+ESSENTIAL FUNCTIONS:
+
+Own Siemon's innovation and technology-intelligence roadmap process as an individual contributor while establishing consistent methods for assessment, analysis, prioritization, and transfer into product development.
+
+ESTIMATED TRAVEL: 15-30% depending on business needs
+"""
+
+
+class CopiedJobTextTests(unittest.TestCase):
+    def test_plain_pre_wrapper_fills_title_company_and_description(self):
+        page = (
+            "<!DOCTYPE html><html><body><pre>"
+            + html.escape(PASTE)
+            + "</pre></body></html>"
+        )
+        result = extract_from_html(page, INDEED_URL)
+
+        self.assertEqual(result.company, "The Siemon Company")
+        self.assertEqual(result.job_title, "Director of Innovation and Technology")
+        self.assertTrue(result.job_description.startswith("POSITION PURPOSE:"))
+        self.assertIn("differentiated value for Siemon", result.job_description)
+        self.assertIn("ESTIMATED TRAVEL: 15-30%", result.job_description)
+        self.assertIn("R&D", result.job_description)
+        self.assertNotIn("Apply on company site", result.job_description)
+        self.assertNotIn("Pay information not provided", result.job_description)
+        self.assertNotIn("Full job description", result.job_description)
+        self.assertTrue(result.is_complete)
+        self.assertIn("copied-text", result.method or "")
+        self.assertFalse(result.hiring_manager)
+
+    def test_structured_markup_is_read_by_the_indeed_selectors(self):
+        parsed = parse_copied_job_text(PASTE)
+        self.assertIsNotNone(parsed)
+        page = (
+            "<!DOCTYPE html><html><body>"
+            '<h1 data-testid="job-title">'
+            + html.escape(parsed["job_title"])
+            + "</h1>"
+            '<div class="company" data-testid="inlineHeader-companyName">'
+            + html.escape(parsed["company"])
+            + "</div>"
+            '<div id="jobDescriptionText"><pre>'
+            + html.escape(parsed["job_description"])
+            + "</pre></div>"
+            "</body></html>"
+        )
+        result = extract_from_html(page, INDEED_URL)
+
+        self.assertEqual(result.company, "The Siemon Company")
+        self.assertEqual(result.job_title, "Director of Innovation and Technology")
+        self.assertTrue(result.job_description.startswith("POSITION PURPOSE:"))
+        self.assertIn("ESTIMATED TRAVEL: 15-30%", result.job_description)
+        self.assertEqual(result.method, "beautifulsoup-indeed")
+        self.assertTrue(result.is_complete)
+
+    def test_company_rating_on_the_same_line(self):
+        text = (
+            "Director of Innovation and Technology\n"
+            "The Siemon Company \u00b7 4.1\n"
+            "Remote\n"
+            "Full job description\n"
+            "Posted: December 15, 2026\n"
+            "POSITION PURPOSE:\n\n"
+            + ("This position provides leadership for global innovation. " * 6)
+        )
+        parsed = parse_copied_job_text(text)
+        self.assertEqual(parsed["company"], "The Siemon Company")
+        self.assertEqual(parsed["job_title"], "Director of Innovation and Technology")
+        self.assertTrue(parsed["job_description"].startswith("POSITION PURPOSE:"))
+
+    def test_script_on_a_fetched_page_is_not_treated_as_a_paste(self):
+        page = (
+            "<!DOCTYPE html><html><head><script>var x = 1;</script></head>"
+            "<body><pre>" + html.escape(PASTE) + "</pre></body></html>"
+        )
+        result = extract_from_html(page, INDEED_URL)
+        self.assertFalse(result.has_minimum_data())
+
+    def test_a_paragraph_is_not_a_job_posting(self):
+        self.assertIsNone(
+            parse_copied_job_text("We build connectivity products for data centers. " * 12)
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

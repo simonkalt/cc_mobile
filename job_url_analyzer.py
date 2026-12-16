@@ -1361,6 +1361,266 @@ def debug_fetch_job_url(url: str, timeout: int = 15) -> Dict:
         )
 
 
+# Lines that Indeed (and similar boards) insert between the title and the
+# posting body when someone selects the page and copies it. Keep this list
+# aligned with structureCopiedJobText in cc_mobile_ui/src/utils/webJobPageImport.js.
+_COPIED_CHROME_EXACT = frozenset(
+    {
+        "·",
+        "•",
+        "●",
+        "∙",
+        "⋅",
+        "-",
+        "–",
+        "—",
+        "remote",
+        "hybrid",
+        "on-site",
+        "onsite",
+        "on site",
+        "in-person",
+        "in person",
+        "apply",
+        "apply now",
+        "apply on company site",
+        "easily apply",
+        "job details",
+        "full job description",
+        "job description",
+        "pay information not provided",
+        "full-time",
+        "part-time",
+        "contract",
+        "temporary",
+        "internship",
+        "show more",
+        "show less",
+        "report job",
+        "report this job",
+        "skip to content",
+        "skip to main content",
+        "menu",
+        "indeed",
+        "linkedin",
+        "glassdoor",
+        "sign in",
+        "home",
+    }
+)
+_COPIED_CHROME_PREFIX = re.compile(
+    r"^(?:posted|location|salary|job type|employment type|benefits)\s*:",
+    re.I,
+)
+_COPIED_RATING_LINE = re.compile(
+    r"^\d(?:\.\d{1,2})?(?:\s+out of 5(?:\s+stars?)?)?$",
+    re.I,
+)
+_COPIED_SALARY_LINE = re.compile(
+    r"^\$[\d,]+(?:\.\d+)?(?:\s*[-–—to]+\s*\$?[\d,]+(?:\.\d+)?)?"
+    r"(?:\s+an?\s+(?:year|month|hour|week|day))?$",
+    re.I,
+)
+_COPIED_BULLET_SPLIT = re.compile(r"\s*[·•|∙⋅]\s*")
+_COPIED_DOT_ONLY = re.compile(r"^[·•●\-–—|∙⋅]+$")
+_COPIED_DESC_MARKERS = frozenset({"full job description", "about the job"})
+
+
+def _norm_copied_line(line: str) -> str:
+    cleaned = (
+        line.replace("\u00a0", " ")
+        .replace("\u202f", " ")
+        .replace("\ufeff", "")
+        .replace("\u200b", "")
+    )
+    return re.sub(r"[ \t]+", " ", cleaned).strip()
+
+
+def _is_copied_chrome_line(line: str) -> bool:
+    text = _norm_copied_line(line)
+    if not text:
+        return True
+    lowered = text.lower()
+    if lowered in _COPIED_CHROME_EXACT or text in _COPIED_CHROME_EXACT:
+        return True
+    if _COPIED_CHROME_PREFIX.match(text):
+        return True
+    if _COPIED_RATING_LINE.match(text):
+        return True
+    if _COPIED_SALARY_LINE.match(text):
+        return True
+    if _COPIED_DOT_ONLY.match(text):
+        return True
+    return False
+
+
+def _copied_company_name(line: str) -> str:
+    for part in _COPIED_BULLET_SPLIT.split(_norm_copied_line(line)):
+        part = part.strip()
+        if part and not _is_copied_chrome_line(part) and re.search(r"[A-Za-z]", part):
+            return part
+    return ""
+
+
+def _is_copied_header_candidate(line: str) -> bool:
+    text = _norm_copied_line(line)
+    if not text or _is_copied_chrome_line(text):
+        return False
+    if len(text) > 140 or len(text.split()) > 16:
+        return False
+    # Section labels (POSITION PURPOSE:) belong to the body, not the header.
+    if text.endswith(":"):
+        return False
+    if text.endswith(".") and not re.search(
+        r"\b(?:Inc|Ltd|LLC|L\.L\.C|Co|Corp|Company)\.$",
+        text,
+    ):
+        return False
+    return True
+
+
+def parse_copied_job_text(text: str) -> Optional[Dict[str, str]]:
+    """Pull title, company, and description out of a copied job posting.
+
+    A copied Indeed page is the title, the company, then chips such as the
+    rating, "Remote", and "Full job description", then the posting itself.
+    Site parsers look for DOM ids, so this text otherwise comes back empty.
+    """
+    if not text:
+        return None
+    normalized = (
+        text.replace("\u00a0", " ")
+        .replace("\u202f", " ")
+        .replace("\ufeff", "")
+        .replace("\u200b", "")
+        .replace("\r\n", "\n")
+        .replace("\r", "\n")
+    )
+    if len(normalized.strip()) < 80:
+        return None
+    lines = normalized.split("\n")
+
+    marker_at = None
+    for index, line in enumerate(lines):
+        if _norm_copied_line(line).lower() in _COPIED_DESC_MARKERS:
+            marker_at = index
+            break
+
+    scan_end = marker_at if marker_at is not None else len(lines)
+    headers = []
+    for index in range(scan_end):
+        raw = lines[index]
+        if not _is_copied_header_candidate(raw):
+            if headers and _norm_copied_line(raw) and not _is_copied_chrome_line(raw):
+                break
+            continue
+        headers.append((index, _norm_copied_line(raw)))
+        if len(headers) >= 2:
+            break
+
+    if len(headers) < 2:
+        return None
+
+    title = headers[0][1]
+    company = _copied_company_name(headers[1][1])
+    if (
+        not company
+        or len(company) < 2
+        or len(company) > 100
+        or company.lower() == title.lower()
+        or _is_copied_chrome_line(company)
+    ):
+        return None
+
+    start = marker_at + 1 if marker_at is not None else headers[1][0] + 1
+    body = lines[start:]
+    while body and _is_copied_chrome_line(body[0]):
+        body.pop(0)
+    description = _clean_description_text("\n".join(body))
+    if not description or len(description) < 100:
+        return None
+    return {
+        "job_title": title,
+        "company": company,
+        "job_description": description,
+    }
+
+
+def _copied_text_source(soup: BeautifulSoup) -> Optional[str]:
+    """Visible text of a pasted posting, not of a fetched job page.
+
+    Fetched pages carry scripts. The web importer sends a script-free document
+    whose text is either one <pre> or a short reconstructed posting.
+    """
+    if soup.find("script"):
+        return None
+    body = soup.body or soup
+    text = body.get_text("\n")
+    if len(text.strip()) < 80:
+        return None
+    pre = soup.find("pre")
+    if pre is not None:
+        pre_text = pre.get_text("\n")
+        if len(pre_text.strip()) >= 80 and len(pre_text) >= 0.5 * max(len(text), 1):
+            return pre_text
+    lowered = text.lower()
+    if (
+        "full job description" in lowered
+        or "apply on company site" in lowered
+        or "about the job" in lowered
+    ):
+        return text
+    if len(soup.find_all(True)) <= 12:
+        return text
+    return None
+
+
+def _apply_copied_text_fallback(
+    result: JobExtractionResult, soup: BeautifulSoup
+) -> None:
+    if result.has_minimum_data():
+        return
+    source = _copied_text_source(soup)
+    if not source:
+        return
+    parsed = parse_copied_job_text(source)
+    if not parsed:
+        return
+
+    filled = False
+    if not result.company or result.company == "Not specified":
+        result.company = parsed["company"]
+        filled = True
+    if not result.job_title or result.job_title == "Not specified":
+        result.job_title = parsed["job_title"]
+        filled = True
+    if not result.job_description or result.job_description == "Not specified":
+        result.job_description = parsed["job_description"]
+        filled = True
+    if not filled:
+        return
+
+    result.method = f"{result.method or 'beautifulsoup'}+copied-text"
+    result.is_complete = result.has_minimum_data()
+    logger.info(
+        "Parsed copied job text: company=%s title=%s description=%s chars complete=%s",
+        result.company,
+        result.job_title,
+        len(result.job_description or ""),
+        result.is_complete,
+    )
+
+
+def _finalize_parsed_result(
+    result: JobExtractionResult, soup: BeautifulSoup
+) -> JobExtractionResult:
+    try:
+        _apply_copied_text_fallback(result, soup)
+    except Exception as exc:
+        logger.debug("Copied job text parse failed: %s", exc)
+    return result
+
+
 def extract_from_html(html: str, url: str) -> JobExtractionResult:
     """
     Extract job information from provided HTML content using BeautifulSoup
@@ -1433,6 +1693,7 @@ def extract_from_html(html: str, url: str) -> JobExtractionResult:
         except Exception as e:
             logger.debug(f"Could not extract hiring manager: {e}")
 
+    result = _finalize_parsed_result(result, soup)
     logger.info(
         f"BeautifulSoup extraction from HTML: method={result.method}, complete={result.is_complete}, ad_source={result.ad_source}"
     )
@@ -1541,6 +1802,7 @@ def extract_with_beautifulsoup(url: str) -> JobExtractionResult:
         except Exception as e:
             logger.debug(f"Could not extract hiring manager: {e}")
 
+    result = _finalize_parsed_result(result, soup)
     logger.info(
         f"BeautifulSoup extraction result: method={result.method}, complete={result.is_complete}, ad_source={result.ad_source}"
     )
