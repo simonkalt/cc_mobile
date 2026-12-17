@@ -1551,8 +1551,10 @@ _COPIED_REQ_ID = re.compile(r"^-\s*\d{4,}$|^\d{5,}$")
 _OPENING_COMPANY_RE = re.compile(
     r"^((?:[A-Z][\w&.'’+\-]*|[A-Z]\.)"
     r"(?:\s+(?:[A-Z][\w&.'’+\-]*|[A-Z]\.)){0,5})"
+    r"(?:\s*\([^)]{1,80}\))?"
     r"\s+is\s+(?:a|an|the)\b"
 )
+_AS_ROLE_RE = re.compile(r"^As\s+(.+?)\s+you\s+will\b", re.I)
 _OPENING_PRONOUNS = frozenset(
     {
         "our",
@@ -1636,6 +1638,57 @@ def _company_from_opening_paragraph(paragraph: str) -> str:
     return name
 
 
+def _title_from_as_you_will(text: str) -> str:
+    """'As Senior Director, Product Management you will…' names the role."""
+    match = _AS_ROLE_RE.match(_norm_copied_line(text))
+    if not match:
+        return ""
+    title = match.group(1).strip(" ,.-–—")
+    if len(title) < 4 or len(title) > 120 or not re.search(r"[A-Za-z]", title):
+        return ""
+    return title
+
+
+def _title_from_copied_body(lines) -> str:
+    paragraph = []
+
+    def flush() -> str:
+        title = _title_from_as_you_will(" ".join(paragraph))
+        paragraph.clear()
+        return title
+
+    for line in lines:
+        if not _norm_copied_line(line):
+            title = flush()
+            if title:
+                return title
+            continue
+        paragraph.append(_norm_copied_line(line))
+    return flush()
+
+
+def _parse_copied_body(lines) -> Optional[Dict[str, str]]:
+    """A paste that is only the description, with no title and company lines above it.
+
+    Indeed copies put those lines before 'Full job description'. This posting
+    starts with that label, then 'FICO (NYSE: FICO) is a leading…', and names
+    the role in 'As Senior Director, Product Management you will…'.
+    """
+    body = list(lines)
+    while body and _is_copied_chrome_line(body[0]):
+        body.pop(0)
+    company = _company_from_opening_paragraph(_first_copied_paragraph(body))
+    title = _title_from_copied_body(body)
+    description = _clean_description_text("\n".join(body))
+    if not company or not description or len(description) < 100:
+        return None
+    return {
+        "job_title": title,
+        "company": company,
+        "job_description": description,
+    }
+
+
 def _first_copied_paragraph(lines) -> str:
     kept = []
     started = False
@@ -1716,7 +1769,9 @@ def parse_copied_job_text(text: str) -> Optional[Dict[str, str]]:
             break
 
     if len(headers) < 2:
-        return None
+        # 'Full job description' is the first line, so there is no header above it.
+        start = marker_at if marker_at is not None else 0
+        return _parse_copied_body(lines[start:])
 
     title = headers[0][1]
     second = headers[1][1]
@@ -1868,21 +1923,105 @@ def html_for_pasted_job_text(text: str) -> str:
     )
 
 
+def _build_pasted_job_fields_prompt(text: str) -> str:
+    clipped = (text or "")[:50000]
+    return f"""Read this pasted job posting and name the company and the job title.
+Do not copy the job description. The caller already has the full text.
+
+Posting:
+{clipped}
+
+Return ONLY valid JSON (no markdown, no code blocks):
+{{
+    "company": "Company name",
+    "job_title": "Job title",
+    "hiring_manager": ""
+}}
+
+Use "Not specified" when company or job_title cannot be determined. hiring_manager is "" unless a person is clearly named as the hiring manager or recruiter."""
+
+
+def extract_pasted_fields_with_llm(text: str, anthropic_client=None) -> Dict:
+    """Ask the model for company, title, and hiring manager only."""
+    content = _complete_job_prompt(
+        _build_pasted_job_fields_prompt(text),
+        anthropic_client=anthropic_client,
+        max_tokens=512,
+    )
+    return _parse_llm_job_json(content)
+
+
+def _pasted_fields_complete(result: JobExtractionResult) -> bool:
+    return not any(
+        _field_unspecified(value)
+        for value in (result.company, result.job_title, result.job_description)
+    )
+
+
+def _fill_pasted_fields_from_llm(
+    result: JobExtractionResult, data: Dict, source_text: str
+) -> None:
+    if _field_unspecified(result.company):
+        result.company = _clean_optional_field(data.get("company"))
+    if _field_unspecified(result.job_title):
+        result.job_title = _clean_optional_field(
+            data.get("job_title") or data.get("jobTitle")
+        )
+    if not result.hiring_manager:
+        hiring_manager = data.get("hiring_manager", "") or ""
+        result.hiring_manager = (
+            hiring_manager if _is_plausible_person_name(hiring_manager) else None
+        )
+    if _field_unspecified(result.job_description):
+        result.job_description = _clean_description_text(source_text)
+    result.method = f"{result.method or 'beautifulsoup'}+{JOB_URL_LLM_MODEL}"
+    result.is_complete = _pasted_fields_complete(result)
+
+
 async def parse_pasted_job_text(
     text: str,
     user_id: Optional[str] = None,
     user_email: Optional[str] = None,
     anthropic_client=None,
 ) -> Dict:
-    """Read company, title, and description from pasted text, with the same LLM fallback as a URL import."""
-    return await analyze_job_url(
-        url=PASTED_JOB_TEXT_URL,
-        user_id=user_id,
-        user_email=user_email,
-        use_llm_fallback=True,
-        anthropic_client=anthropic_client,
-        html_content=html_for_pasted_job_text(text),
+    """Read a pasted posting with the rules, then the model if company or title is missing.
+
+    The model is asked only for those fields. The pasted text stays the description.
+    """
+    logger.info(
+        "Parsing pasted job text (user_id=%s, user_email=%s)",
+        user_id,
+        user_email,
     )
+    result = extract_from_html(html_for_pasted_job_text(text), PASTED_JOB_TEXT_URL)
+    if _field_unspecified(result.job_description):
+        result.job_description = _clean_description_text(text)
+
+    if not _pasted_fields_complete(result):
+        logger.info(
+            "Pasted job rules missed company or title; asking %s for the fields",
+            JOB_URL_LLM_MODEL,
+        )
+        try:
+            fields = extract_pasted_fields_with_llm(
+                text, anthropic_client=anthropic_client
+            )
+            _fill_pasted_fields_from_llm(result, fields, text)
+        except _JobModelUnavailable:
+            logger.error("No job model configured for pasted text")
+        except json.JSONDecodeError as exc:
+            logger.error("Pasted job model returned invalid JSON: %s", exc)
+        except Exception as exc:
+            logger.error("Pasted job model failed: %s", exc)
+
+    response = result.to_dict()
+    response["url"] = PASTED_JOB_TEXT_URL
+    response["success"] = _pasted_fields_complete(result)
+    if not response["success"]:
+        response["message"] = (
+            "Unable to find the company and job title in this description."
+        )
+    return response
 
 
 def extract_from_html(html: str, url: str) -> JobExtractionResult:
@@ -2101,7 +2240,65 @@ def _parse_llm_job_json(content: str) -> Dict:
     if text.startswith("```"):
         text = re.sub(r"^```(?:json)?\s*\n", "", text)
         text = re.sub(r"\n```\s*$", "", text)
-    return json.loads(text)
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError:
+        match = re.search(r"\{[\s\S]*\}", text)
+        if not match:
+            raise
+        return json.loads(match.group(0))
+
+
+class _JobModelUnavailable(Exception):
+    pass
+
+
+def _complete_job_prompt(
+    prompt: str, anthropic_client=None, max_tokens: int = 4096
+) -> str:
+    """Ask the job model for one completion. Raises when no model is configured."""
+    used_openrouter = False
+    content = ""
+    try:
+        from app.utils.openrouter_client import (
+            openrouter_chat,
+            openrouter_configured,
+            use_openrouter,
+        )
+
+        if use_openrouter() and openrouter_configured():
+            content = openrouter_chat(
+                app_model=JOB_URL_LLM_MODEL,
+                messages=[{"role": "user", "content": prompt}],
+                max_tokens=max_tokens,
+                temperature=0.1,
+            )
+            used_openrouter = True
+    except Exception as or_exc:
+        logger.warning(
+            "OpenRouter job extraction failed, falling back to Anthropic: %s",
+            or_exc,
+        )
+
+    if used_openrouter:
+        return content
+
+    if anthropic_client is None:
+        api_key = os.getenv("ANTHROPIC_API_KEY")
+        if not api_key:
+            logger.error("ANTHROPIC_API_KEY not configured")
+            raise _JobModelUnavailable("ANTHROPIC_API_KEY not configured")
+        import anthropic
+
+        anthropic_client = anthropic.Anthropic(api_key=api_key)
+
+    response = anthropic_client.messages.create(
+        model=JOB_URL_LLM_MODEL,
+        max_tokens=max_tokens,
+        temperature=0.1,
+        messages=[{"role": "user", "content": prompt}],
+    )
+    return response.content[0].text
 
 
 def _apply_llm_job_json(result: JobExtractionResult, data: Dict) -> None:
@@ -2139,55 +2336,20 @@ def extract_with_claude_haiku(
     try:
         html_content = html[:50000] if len(html) > 50000 else html
         prompt = _build_job_html_extraction_prompt(html_content)
-
-        # Prefer OpenRouter when enabled; otherwise use Anthropic SDK
-        used_openrouter = False
-        try:
-            from app.utils.openrouter_client import (
-                openrouter_chat,
-                openrouter_configured,
-                use_openrouter,
-            )
-
-            if use_openrouter() and openrouter_configured():
-                content = openrouter_chat(
-                    app_model=JOB_URL_LLM_MODEL,
-                    messages=[{"role": "user", "content": prompt}],
-                    max_tokens=4096,
-                    temperature=0.1,
-                )
-                used_openrouter = True
-        except Exception as or_exc:
-            logger.warning("OpenRouter job extraction failed, falling back to Anthropic: %s", or_exc)
-
-        if not used_openrouter:
-            if anthropic_client is None:
-                api_key = os.getenv("ANTHROPIC_API_KEY")
-                if not api_key:
-                    logger.error("ANTHROPIC_API_KEY not configured")
-                    return result
-                import anthropic
-
-                anthropic_client = anthropic.Anthropic(api_key=api_key)
-
-            response = anthropic_client.messages.create(
-                model=JOB_URL_LLM_MODEL,
-                max_tokens=4096,
-                temperature=0.1,
-                messages=[{"role": "user", "content": prompt}],
-            )
-            content = response.content[0].text
-
+        content = _complete_job_prompt(
+            prompt, anthropic_client=anthropic_client, max_tokens=4096
+        )
         data = _parse_llm_job_json(content)
         _apply_llm_job_json(result, data)
 
         logger.info(
-            "Claude Haiku extraction completed: model=%s complete=%s via=%s",
+            "Claude Haiku extraction completed: model=%s complete=%s",
             JOB_URL_LLM_MODEL,
             result.is_complete,
-            "openrouter" if used_openrouter else "anthropic",
         )
 
+    except _JobModelUnavailable:
+        return result
     except json.JSONDecodeError as e:
         logger.error("Failed to parse Claude Haiku JSON response: %s", e)
         logger.debug("Claude Haiku response content: %s", content[:500])

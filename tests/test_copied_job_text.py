@@ -1,12 +1,15 @@
 """Copied Indeed text has no job-posting DOM, so selectors used to miss it."""
 
+import asyncio
 import html
 import unittest
+from unittest.mock import patch
 
 from job_url_analyzer import (
     extract_from_html,
     html_for_pasted_job_text,
     parse_copied_job_text,
+    parse_pasted_job_text,
 )
 
 INDEED_URL = (
@@ -203,6 +206,32 @@ As the Director, Adobe Experience Platform Engineering, you will lead the engine
             body["full_description"].startswith("Optum Tech is a global leader")
         )
 
+    def test_description_that_starts_with_the_section_label_names_fico(self):
+        text = """Full job description
+FICO (NYSE: FICO) is a leading global analytics software company, helping businesses in 100+ countries make better decisions. Join our world-class team today and fulfill your career potential!
+
+The Opportunity
+
+As Senior Director, Product Management you will own the strategy, roadmap, and delivery of our next-best action solution set. NBA helps clients decide, in real time, the most valuable action to take with each customer.
+"""
+        parsed = parse_copied_job_text(text)
+        self.assertEqual(parsed["company"], "FICO")
+        self.assertEqual(parsed["job_title"], "Senior Director, Product Management")
+        self.assertTrue(
+            parsed["job_description"].startswith(
+                "FICO (NYSE: FICO) is a leading global analytics software company"
+            )
+        )
+        self.assertNotIn("Full job description", parsed["job_description"])
+
+        result = extract_from_html(
+            html_for_pasted_job_text(text),
+            "https://pasted-job.local/posting",
+        )
+        self.assertEqual(result.company, "FICO")
+        self.assertEqual(result.job_title, "Senior Director, Product Management")
+        self.assertTrue(result.is_complete)
+
     def test_pasted_text_wrapper_fills_company_from_the_opening_sentence(self):
         text = """Job Description - Dir, Software Engineering - Remote (2387724)
 
@@ -219,6 +248,58 @@ As the Director, Adobe Experience Platform Engineering, you will lead the engine
         self.assertEqual(result.company, "Optum Tech")
         self.assertEqual(result.job_title, "Dir, Software Engineering - Remote")
         self.assertTrue(result.is_complete)
+
+    def test_rules_that_find_company_and_title_do_not_call_the_model(self):
+        text = """Full job description
+FICO (NYSE: FICO) is a leading global analytics software company, helping businesses in 100+ countries make better decisions. Join our world-class team today and fulfill your career potential!
+
+The Opportunity
+
+As Senior Director, Product Management you will own the strategy, roadmap, and delivery of our next-best action solution set. NBA helps clients decide, in real time, the most valuable action to take with each customer.
+"""
+        with patch("job_url_analyzer.extract_pasted_fields_with_llm") as ask:
+            result = asyncio.run(parse_pasted_job_text(text))
+        ask.assert_not_called()
+        self.assertTrue(result["success"])
+        self.assertEqual(result["company"], "FICO")
+        self.assertEqual(result["job_title"], "Senior Director, Product Management")
+
+    def test_missing_company_asks_the_model_and_keeps_the_paste(self):
+        text = (
+            "Please review the attached responsibilities and the team structure. "
+            "The work covers planning, delivery, and stakeholder updates across regions. "
+        ) * 3
+
+        def fake(_text, anthropic_client=None):
+            return {
+                "company": "Northwind",
+                "job_title": "Platform Engineer",
+                "hiring_manager": "",
+            }
+
+        with patch("job_url_analyzer.extract_pasted_fields_with_llm", fake):
+            result = asyncio.run(parse_pasted_job_text(text))
+        self.assertTrue(result["success"])
+        self.assertEqual(result["company"], "Northwind")
+        self.assertEqual(result["job_title"], "Platform Engineer")
+        self.assertIn(
+            "Please review the attached responsibilities",
+            result["full_description"],
+        )
+        self.assertNotIn("Northwind", result["full_description"])
+
+    def test_model_failure_returns_an_unsuccessful_parse(self):
+        text = (
+            "Please review the attached responsibilities and the team structure. "
+        ) * 6
+        with patch(
+            "job_url_analyzer.extract_pasted_fields_with_llm",
+            side_effect=RuntimeError("model down"),
+        ):
+            result = asyncio.run(parse_pasted_job_text(text))
+        self.assertFalse(result["success"])
+        self.assertEqual(result["company"], "Not specified")
+        self.assertEqual(result["job_title"], "Not specified")
 
     def test_a_paragraph_is_not_a_job_posting(self):
         self.assertIsNone(

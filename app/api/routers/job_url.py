@@ -107,8 +107,9 @@ async def parse_job_text_endpoint(request: JobTextParseRequest):
     """
     Read company, title, and description from a pasted posting.
 
-    Same extraction as a copied page: the text parser first, then Claude Haiku
-    when that does not find a company and a description.
+    The text rules run first. If company or title is still missing, the model
+    names those fields. The pasted text stays the description. The error is
+    returned only when the model cannot name them either.
     """
     if not JOB_URL_ANALYZER_AVAILABLE:
         raise HTTPException(
