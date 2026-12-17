@@ -8,10 +8,14 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, HttpUrl
 from typing import Optional
 
-from app.models.job import JobURLAnalysisRequest
+from app.models.job import JobTextParseRequest, JobURLAnalysisRequest
 
 try:
-    from job_url_analyzer import analyze_job_url, debug_fetch_job_url
+    from job_url_analyzer import (
+        analyze_job_url,
+        debug_fetch_job_url,
+        parse_pasted_job_text,
+    )
 
     JOB_URL_ANALYZER_AVAILABLE = True
 except ImportError:
@@ -95,4 +99,44 @@ async def analyze_job_url_endpoint(request: JobURLAnalysisRequest):
         logger.error(f"Failed to analyze job URL: {e}", exc_info=True)
         raise HTTPException(
             status_code=500, detail=f"Failed to fetch or analyze job URL: {str(e)}"
+        )
+
+
+@router.post("/parse-text")
+async def parse_job_text_endpoint(request: JobTextParseRequest):
+    """
+    Read company, title, and description from a pasted posting.
+
+    Same extraction as a copied page: the text parser first, then Claude Haiku
+    when that does not find a company and a description.
+    """
+    if not JOB_URL_ANALYZER_AVAILABLE:
+        raise HTTPException(
+            status_code=500,
+            detail="Job URL analyzer module not available",
+        )
+
+    text = (request.text or "").strip()
+    if len(text) < 80:
+        raise HTTPException(
+            status_code=400,
+            detail="Paste the job posting into Job Description, then try again.",
+        )
+    if len(text) > 50000:
+        text = text[:50000]
+
+    try:
+        return await parse_pasted_job_text(
+            text,
+            user_id=request.user_id,
+            user_email=request.user_email,
+        )
+    except ValueError as e:
+        logger.warning("Invalid pasted job text: %s", e)
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        logger.error("Failed to parse pasted job text: %s", e, exc_info=True)
+        raise HTTPException(
+            status_code=500,
+            detail=f"Failed to parse job text: {str(e)}",
         )

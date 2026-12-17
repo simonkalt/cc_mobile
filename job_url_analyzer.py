@@ -1854,6 +1854,37 @@ def _finalize_parsed_result(
     return result
 
 
+PASTED_JOB_TEXT_URL = "https://pasted-job.local/posting"
+
+
+def html_for_pasted_job_text(text: str) -> str:
+    """Wrap a pasted posting the same way an unstructured copy reaches the parser."""
+    from html import escape
+
+    return (
+        "<!DOCTYPE html><html><body><pre>"
+        + escape(text or "")
+        + "</pre></body></html>"
+    )
+
+
+async def parse_pasted_job_text(
+    text: str,
+    user_id: Optional[str] = None,
+    user_email: Optional[str] = None,
+    anthropic_client=None,
+) -> Dict:
+    """Read company, title, and description from pasted text, with the same LLM fallback as a URL import."""
+    return await analyze_job_url(
+        url=PASTED_JOB_TEXT_URL,
+        user_id=user_id,
+        user_email=user_email,
+        use_llm_fallback=True,
+        anthropic_client=anthropic_client,
+        html_content=html_for_pasted_job_text(text),
+    )
+
+
 def extract_from_html(html: str, url: str) -> JobExtractionResult:
     """
     Extract job information from provided HTML content using BeautifulSoup

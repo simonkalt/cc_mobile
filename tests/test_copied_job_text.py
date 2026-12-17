@@ -3,7 +3,11 @@
 import html
 import unittest
 
-from job_url_analyzer import extract_from_html, parse_copied_job_text
+from job_url_analyzer import (
+    extract_from_html,
+    html_for_pasted_job_text,
+    parse_copied_job_text,
+)
 
 INDEED_URL = (
     "https://www.indeed.com/viewjob?jk=635ec68e13a48a82&from=shareddesktop_copy"
@@ -167,6 +171,54 @@ At UnitedHealth Group, our mission is to help people live healthier lives and he
         self.assertEqual(result.job_title, "Dir, Software Engineering - Remote")
         self.assertTrue(result.job_description.startswith("Optum Tech is a global leader"))
         self.assertNotIn("UnitedHealth Group", result.company)
+
+    def test_parse_text_endpoint_reads_the_opening_company(self):
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+
+        from app.api.routers.job_url import router
+
+        text = """Job Description - Dir, Software Engineering - Remote (2387724)
+
+Dir, Software Engineering - Remote
+-2387724
+Optum Tech is a global leader in health care innovation. Our teams develop cutting-edge solutions that help people live healthier lives and help make the health system work better for everyone.
+
+As the Director, Adobe Experience Platform Engineering, you will lead the engineering teams.
+"""
+        app = FastAPI()
+        app.include_router(router)
+        client = TestClient(app)
+
+        short = client.post("/api/job-url/parse-text", json={"text": "Too short"})
+        self.assertEqual(short.status_code, 400)
+
+        response = client.post("/api/job-url/parse-text", json={"text": text})
+        self.assertEqual(response.status_code, 200)
+        body = response.json()
+        self.assertTrue(body["success"])
+        self.assertEqual(body["company"], "Optum Tech")
+        self.assertEqual(body["job_title"], "Dir, Software Engineering - Remote")
+        self.assertTrue(
+            body["full_description"].startswith("Optum Tech is a global leader")
+        )
+
+    def test_pasted_text_wrapper_fills_company_from_the_opening_sentence(self):
+        text = """Job Description - Dir, Software Engineering - Remote (2387724)
+
+Dir, Software Engineering - Remote
+-2387724
+Optum Tech is a global leader in health care innovation. Our teams develop cutting-edge solutions that help people live healthier lives and help make the health system work better for everyone.
+
+As the Director, Adobe Experience Platform Engineering, you will lead the engineering teams.
+"""
+        result = extract_from_html(
+            html_for_pasted_job_text(text),
+            "https://pasted-job.local/posting",
+        )
+        self.assertEqual(result.company, "Optum Tech")
+        self.assertEqual(result.job_title, "Dir, Software Engineering - Remote")
+        self.assertTrue(result.is_complete)
 
     def test_a_paragraph_is_not_a_job_posting(self):
         self.assertIsNone(

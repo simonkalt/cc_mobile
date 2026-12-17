@@ -11,3 +11,9 @@ class JobURLAnalysisRequest(BaseModel):
     user_email: Optional[str] = None
     html_content: Optional[str] = None
 
+
+class JobTextParseRequest(BaseModel):
+    text: str
+    user_id: Optional[str] = None
+    user_email: Optional[str] = None
+
