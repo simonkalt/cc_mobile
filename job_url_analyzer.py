@@ -575,6 +575,140 @@ class GlassdoorParser(BaseJobParser):
         return result
 
 
+_GENERIC_DESC_HEADING_RE = re.compile(
+    r"^(?:job description|about the job|full job description)\s*:?\s*$",
+    re.I,
+)
+_COMPANY_HREF_RE = re.compile(r"/(?:employers|company|companies)/", re.I)
+_TITLE_ELLIPSIS_RE = re.compile(r"(?:\.\.\.|…)\s*$")
+# A heading section this much longer than og/meta text is the real posting.
+_DESCRIPTION_UPGRADE_CHARS = 200
+_COMPANY_NAME_REJECT = frozenset(
+    {"company", "companies", "employer", "employers", "organization"}
+)
+
+
+def _iter_job_postings(data):
+    """Yield JobPosting objects from a JSON-LD document, including arrays and @graph."""
+    if isinstance(data, list):
+        for item in data:
+            yield from _iter_job_postings(item)
+        return
+    if not isinstance(data, dict):
+        return
+    graph = data.get("@graph")
+    if isinstance(graph, list):
+        for item in graph:
+            yield from _iter_job_postings(item)
+    types = data.get("@type")
+    if isinstance(types, list):
+        is_job = any(str(item).lower() == "jobposting" for item in types)
+    else:
+        is_job = str(types or "").lower() == "jobposting"
+    if is_job:
+        yield data
+
+
+def _hiring_org_name(value) -> Optional[str]:
+    if isinstance(value, dict):
+        return _clean_optional_field(value.get("name"))
+    if isinstance(value, str):
+        return _clean_optional_field(value)
+    return None
+
+
+def _plausible_company_name(text: Optional[str]) -> Optional[str]:
+    if not text:
+        return None
+    name = re.sub(r"\s+", " ", text).strip()
+    if not name or len(name) < 2 or len(name) >= 100:
+        return None
+    if name.lower() in _COMPANY_NAME_REJECT:
+        return None
+    return name
+
+
+def _company_from_page_links(soup: BeautifulSoup) -> Optional[str]:
+    marked = soup.select_one("a[data-company-link]")
+    if marked is not None:
+        name = _plausible_company_name(marked.get_text(" ", strip=True))
+        if name:
+            return name
+    for anchor in soup.find_all("a", href=True):
+        if not _COMPANY_HREF_RE.search(anchor["href"] or ""):
+            continue
+        name = _plausible_company_name(anchor.get_text(" ", strip=True))
+        if name:
+            return name
+    return None
+
+
+def _company_from_class_names(soup: BeautifulSoup) -> Optional[str]:
+    for pattern in (r"company", r"employer", r"organization"):
+        element = soup.find(class_=re.compile(pattern, re.I))
+        if element is None:
+            continue
+        name = _plausible_company_name(element.get_text(" ", strip=True))
+        if name:
+            return name
+    return None
+
+
+def _title_looks_truncated(title: Optional[str]) -> bool:
+    if not title or not str(title).strip():
+        return True
+    return bool(_TITLE_ELLIPSIS_RE.search(str(title).strip()))
+
+
+def _heading_section_description(soup: BeautifulSoup) -> Optional[str]:
+    for heading in soup.find_all(["h1", "h2", "h3"]):
+        label = heading.get_text(" ", strip=True)
+        if not _GENERIC_DESC_HEADING_RE.match(label or ""):
+            continue
+        sibling = heading.find_next_sibling()
+        if sibling is None:
+            continue
+        text = _html_element_to_text(sibling)
+        if text and len(text) > 100:
+            return text[:5000]
+    return None
+
+
+def _pattern_description(soup: BeautifulSoup) -> Optional[str]:
+    for element in (
+        soup.find(id=re.compile(r"description", re.I)),
+        soup.find(class_=re.compile(r"job.*description", re.I)),
+        soup.find(class_=re.compile(r"description", re.I)),
+        soup.find("main"),
+        soup.find("article"),
+    ):
+        if element is None:
+            continue
+        text = _html_element_to_text(element)
+        if text and len(text) > 100:
+            return text[:5000]
+    return None
+
+
+def _prefer_longer_description(
+    current: Optional[str], candidate: Optional[str]
+) -> Optional[str]:
+    if not candidate:
+        return current
+    if not current:
+        return candidate
+    if len(candidate) >= len(current) + _DESCRIPTION_UPGRADE_CHARS:
+        return candidate
+    return current
+
+
+def _field_unspecified(value: Optional[str]) -> bool:
+    if value is None:
+        return True
+    text = str(value).strip()
+    return not text or text.lower() == "not specified"
+
+
 class GenericParser(BaseJobParser):
     """Generic parser that tries common patterns and structured data"""
 
@@ -588,113 +722,94 @@ class GenericParser(BaseJobParser):
             for script in json_ld_scripts:
                 try:
                     data = json.loads(script.string)
-                    if isinstance(data, dict):
-                        # Handle both single objects and arrays
-                        if data.get("@type") == "JobPosting":
-                            result.company = data.get("hiringOrganization", {}).get(
-                                "name"
-                            )
-                            result.job_title = data.get("title")
-                            result.job_description = _normalize_job_description(
-                            data.get("description")
-                        )
-                        elif isinstance(data, list):
-                            for item in data:
-                                if item.get("@type") == "JobPosting":
-                                    result.company = item.get(
-                                        "hiringOrganization", {}
-                                    ).get("name")
-                                    result.job_title = item.get("title")
-                                    result.job_description = _normalize_job_description(
-                                        item.get("description")
-                                    )
-                                    break
-
-                        if result.has_minimum_data():
-                            result.is_complete = True
-                            return result
                 except (json.JSONDecodeError, AttributeError, TypeError):
                     continue
+                for posting in _iter_job_postings(data):
+                    company = _hiring_org_name(posting.get("hiringOrganization"))
+                    title = _clean_optional_field(posting.get("title"))
+                    description = _normalize_job_description(posting.get("description"))
+                    if company:
+                        result.company = company
+                    if title:
+                        result.job_title = title
+                    if description:
+                        result.job_description = description
+                    if result.has_minimum_data():
+                        break
 
-            # 2. Try Open Graph meta tags
-            og_company = soup.find("meta", property="og:company")
-            if og_company and og_company.get("content"):
-                result.company = og_company["content"]
-
-            og_title = soup.find("meta", property="og:title")
-            if og_title and og_title.get("content"):
-                result.job_title = og_title["content"]
-
-            og_description = soup.find("meta", property="og:description")
-            if og_description and og_description.get("content"):
-                result.job_description = _normalize_job_description(
-                    og_description["content"]
-                )
-
-            # 3. Try common meta tags
-            meta_company = soup.find("meta", {"name": "company"}) or soup.find(
-                "meta", {"name": "organization"}
-            )
-            if meta_company and meta_company.get("content"):
-                result.company = meta_company["content"]
-
-            meta_title = soup.find("meta", {"name": "title"}) or soup.find("title")
-            if meta_title:
-                title_text = (
-                    meta_title.get("content")
-                    if meta_title.name == "meta"
-                    else meta_title.get_text(strip=True)
-                )
-                if title_text and not result.job_title:
-                    result.job_title = title_text
-
-            meta_description = soup.find("meta", {"name": "description"})
-            if meta_description and meta_description.get("content"):
-                result.job_description = _normalize_job_description(
-                    meta_description["content"]
-                )
-
-            # 4. Try common CSS class patterns
+            # 2. Try Open Graph meta tags for anything JSON-LD did not fill
             if not result.company:
-                company_patterns = [
-                    soup.find(class_=re.compile(r"company", re.I)),
-                    soup.find(class_=re.compile(r"employer", re.I)),
-                    soup.find(class_=re.compile(r"organization", re.I)),
-                ]
-                for element in company_patterns:
-                    if element:
-                        text = element.get_text(strip=True)
-                        if text and len(text) < 100:  # Reasonable company name length
-                            result.company = text
-                            break
+                og_company = soup.find("meta", property="og:company")
+                if og_company and og_company.get("content"):
+                    result.company = og_company["content"]
 
             if not result.job_title:
-                title_patterns = [
-                    soup.find("h1"),
-                    soup.find(class_=re.compile(r"job.*title", re.I)),
-                    soup.find(class_=re.compile(r"position", re.I)),
-                ]
-                for element in title_patterns:
-                    if element:
-                        text = element.get_text(strip=True)
-                        if text and len(text) < 200:  # Reasonable title length
-                            result.job_title = text
-                            break
+                og_title = soup.find("meta", property="og:title")
+                if og_title and og_title.get("content"):
+                    result.job_title = og_title["content"]
 
             if not result.job_description:
-                desc_patterns = [
-                    soup.find(id=re.compile(r"description", re.I)),
-                    soup.find(class_=re.compile(r"description", re.I)),
-                    soup.find(class_=re.compile(r"job.*description", re.I)),
-                    soup.find("main"),
-                    soup.find("article"),
-                ]
-                for element in desc_patterns:
-                    if element:
-                        text = _html_element_to_text(element)
-                        if text and len(text) > 100:
-                            result.job_description = text[:5000]
-                            break
+                og_description = soup.find("meta", property="og:description")
+                if og_description and og_description.get("content"):
+                    result.job_description = _normalize_job_description(
+                        og_description["content"]
+                    )
+
+            # 3. Try common meta tags
+            if not result.company:
+                meta_company = soup.find("meta", {"name": "company"}) or soup.find(
+                    "meta", {"name": "organization"}
+                )
+                if meta_company and meta_company.get("content"):
+                    result.company = meta_company["content"]
+
+            if not result.job_title:
+                meta_title = soup.find("meta", {"name": "title"}) or soup.find("title")
+                if meta_title:
+                    title_text = (
+                        meta_title.get("content")
+                        if meta_title.name == "meta"
+                        else meta_title.get_text(strip=True)
+                    )
+                    if title_text:
+                        result.job_title = title_text
+
+            if not result.job_description:
+                meta_description = soup.find("meta", {"name": "description"})
+                if meta_description and meta_description.get("content"):
+                    result.job_description = _normalize_job_description(
+                        meta_description["content"]
+                    )
+
+            # A truncated og:title ("Relocatio…") loses to the page h1.
+            h1 = soup.find("h1")
+            h1_text = h1.get_text(" ", strip=True) if h1 else ""
+            if h1_text and len(h1_text) < 200 and _title_looks_truncated(result.job_title):
+                result.job_title = h1_text
+            elif not result.job_title:
+                for element in (
+                    soup.find(class_=re.compile(r"job.*title", re.I)),
+                    soup.find(class_=re.compile(r"position", re.I)),
+                ):
+                    if element is None:
+                        continue
+                    text = element.get_text(" ", strip=True)
+                    if text and len(text) < 200:
+                        result.job_title = text
+                        break
+
+            if not result.company:
+                result.company = _company_from_page_links(soup) or _company_from_class_names(
+                    soup
+                )
+
+            # Meta blurbs are often ~100 characters. The heading section is the posting.
+            section = _heading_section_description(soup)
+            result.job_description = _prefer_longer_description(
+                result.job_description, section
+            )
+            if not result.job_description:
+                result.job_description = _pattern_description(soup)
 
             result.is_complete = result.has_minimum_data()
 
@@ -2090,20 +2205,21 @@ async def analyze_job_url(
                 if result.method == "captcha-required":
                     result.method = "llm-failed"
             else:
-                # Combine: use LLM values where BS has "Not specified"
-                if (
-                    result.company == "Not specified"
-                    and llm_result.company != "Not specified"
+                # BeautifulSoup leaves missing fields as None, not the string
+                # "Not specified". A short og:description must not block a longer
+                # model description.
+                if _field_unspecified(result.company) and not _field_unspecified(
+                    llm_result.company
                 ):
                     result.company = llm_result.company
-                if (
-                    result.job_title == "Not specified"
-                    and llm_result.job_title != "Not specified"
+                if _field_unspecified(result.job_title) and not _field_unspecified(
+                    llm_result.job_title
                 ):
                     result.job_title = llm_result.job_title
-                if (
-                    result.job_description == "Not specified"
-                    and llm_result.job_description != "Not specified"
+                if not _field_unspecified(llm_result.job_description) and (
+                    _field_unspecified(result.job_description)
+                    or len(llm_result.job_description)
+                    >= len(result.job_description or "") + _DESCRIPTION_UPGRADE_CHARS
                 ):
                     result.job_description = llm_result.job_description
                 if not result.hiring_manager and llm_result.hiring_manager:
