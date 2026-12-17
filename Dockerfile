@@ -49,7 +49,7 @@ COPY . /app
 # Optional: baked semver fallback when Atlas fields are absent (see API_APP_UPDATE_AND_VERSION.md)
 ENV VERSION_JSON_PATH=/app/version.json
 
-# Expose FastAPI port
+# Local docker-run.sh publishes 8675. Render ignores EXPOSE and scans $PORT.
 EXPOSE 8675
 
 # Secrets are NOT copied into the image (.dockerignore excludes .env / .secrets).
@@ -57,5 +57,6 @@ EXPOSE 8675
 # - Render Docker: add Secret File with filename ".secrets" (app/core/env_loader.py)
 # - Non-secret config: pass .env via --env-file (local) or Render env vars / .env bulk import
 
-# Start FastAPI with Uvicorn
-CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8675"]
+# Render injects PORT (usually 10000) and only routes to that port.
+# Local Docker leaves PORT unset, so this stays on 8675.
+CMD ["sh", "-c", "exec uvicorn main:app --host 0.0.0.0 --port ${PORT:-8675}"]
