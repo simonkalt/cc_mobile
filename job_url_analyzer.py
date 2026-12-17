@@ -1542,6 +1542,35 @@ _COPIED_SALARY_LINE = re.compile(
 _COPIED_BULLET_SPLIT = re.compile(r"\s*[·•|∙⋅]\s*")
 _COPIED_DOT_ONLY = re.compile(r"^[·•●\-–—|∙⋅]+$")
 _COPIED_DESC_MARKERS = frozenset({"full job description", "about the job"})
+# "Job Description - Dir, Software Engineering - Remote (2387724)"
+_COPIED_JD_BANNER = re.compile(
+    r"^job description\s*[-–—:]\s*(.+?)(?:\s*\(([^)]+)\))?\s*$",
+    re.I,
+)
+_COPIED_REQ_ID = re.compile(r"^-\s*\d{4,}$|^\d{5,}$")
+_OPENING_COMPANY_RE = re.compile(
+    r"^((?:[A-Z][\w&.'’+\-]*|[A-Z]\.)"
+    r"(?:\s+(?:[A-Z][\w&.'’+\-]*|[A-Z]\.)){0,5})"
+    r"\s+is\s+(?:a|an|the)\b"
+)
+_OPENING_PRONOUNS = frozenset(
+    {
+        "our",
+        "we",
+        "you",
+        "your",
+        "it",
+        "they",
+        "their",
+        "this",
+        "that",
+        "these",
+        "those",
+        "i",
+        "as",
+        "in",
+    }
+)
 
 
 def _norm_copied_line(line: str) -> str:
@@ -1569,7 +1598,55 @@ def _is_copied_chrome_line(line: str) -> bool:
         return True
     if _COPIED_DOT_ONLY.match(text):
         return True
+    if _COPIED_REQ_ID.match(text):
+        return True
     return False
+
+
+def _copied_title_core(line: str) -> str:
+    """Role title without a 'Job Description -' banner or a trailing req id."""
+    text = _norm_copied_line(line)
+    banner = _COPIED_JD_BANNER.match(text)
+    if banner:
+        text = banner.group(1).strip()
+    text = re.sub(r"\s*\(\d{4,}\)\s*$", "", text)
+    return text.strip(" -–—")
+
+
+def _is_repeated_title(title: str, other: str) -> bool:
+    left = _copied_title_core(title).lower()
+    right = _copied_title_core(other).lower()
+    return bool(left) and left == right
+
+
+def _company_from_opening_paragraph(paragraph: str) -> str:
+    """Company named by an opening line such as 'Optum Tech is a global leader'."""
+    text = _norm_copied_line(paragraph)
+    text = re.sub(r"^-\s*\d{4,}\s+", "", text)
+    text = re.sub(r"^\d{5,}\s+", "", text)
+    match = _OPENING_COMPANY_RE.match(text)
+    if not match:
+        return ""
+    name = match.group(1).strip()
+    first = re.sub(r"\.+$", "", name.split()[0]).lower()
+    if first in _OPENING_PRONOUNS:
+        return ""
+    if len(name) < 2 or len(name) > 80 or _is_copied_chrome_line(name):
+        return ""
+    return name
+
+
+def _first_copied_paragraph(lines) -> str:
+    kept = []
+    started = False
+    for line in lines:
+        if not _norm_copied_line(line) or _is_copied_chrome_line(line):
+            if started:
+                break
+            continue
+        started = True
+        kept.append(_norm_copied_line(line))
+    return " ".join(kept)
 
 
 def _copied_company_name(line: str) -> str:
@@ -1602,6 +1679,8 @@ def parse_copied_job_text(text: str) -> Optional[Dict[str, str]]:
 
     A copied Indeed page is the title, the company, then chips such as the
     rating, "Remote", and "Full job description", then the posting itself.
+    Some ATS pastes repeat the role under a "Job Description - {title}" banner
+    and name the company in the first sentence ("Optum Tech is a ...").
     Site parsers look for DOM ids, so this text otherwise comes back empty.
     """
     if not text:
@@ -1640,7 +1719,14 @@ def parse_copied_job_text(text: str) -> Optional[Dict[str, str]]:
         return None
 
     title = headers[0][1]
-    company = _copied_company_name(headers[1][1])
+    second = headers[1][1]
+    if _is_repeated_title(title, second):
+        title = _copied_title_core(title) or _copied_title_core(second)
+        company = _company_from_opening_paragraph(
+            _first_copied_paragraph(lines[headers[1][0] + 1 :])
+        )
+    else:
+        company = _copied_company_name(second)
     if (
         not company
         or len(company) < 2
@@ -1729,11 +1815,40 @@ def _apply_copied_text_fallback(
     )
 
 
+def _repair_repeated_title_company(result: JobExtractionResult) -> None:
+    """A paste that repeats the role was stored as the company.
+
+    The structured HTML already has a company node, so the copied-text
+    fallback does not run. The opening sentence still names the employer.
+    """
+    if _field_unspecified(result.company) or _field_unspecified(result.job_title):
+        return
+    if not result.job_description or not _is_repeated_title(
+        result.job_title, result.company
+    ):
+        return
+    company = _company_from_opening_paragraph(
+        _first_copied_paragraph(result.job_description.split("\n"))
+    )
+    if not company or _is_repeated_title(result.job_title, company):
+        return
+    result.job_title = _copied_title_core(result.job_title) or result.job_title
+    result.company = company
+    lines = result.job_description.split("\n")
+    while lines and _is_copied_chrome_line(lines[0]):
+        lines.pop(0)
+    cleaned = _clean_description_text("\n".join(lines))
+    if cleaned:
+        result.job_description = cleaned
+    logger.info("Replaced a repeated job title with company %s", company)
+
+
 def _finalize_parsed_result(
     result: JobExtractionResult, soup: BeautifulSoup
 ) -> JobExtractionResult:
     try:
         _apply_copied_text_fallback(result, soup)
+        _repair_repeated_title_company(result)
     except Exception as exc:
         logger.debug("Copied job text parse failed: %s", exc)
     return result

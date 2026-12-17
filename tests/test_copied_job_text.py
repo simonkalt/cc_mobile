@@ -115,6 +115,59 @@ class CopiedJobTextTests(unittest.TestCase):
         result = extract_from_html(page, INDEED_URL)
         self.assertFalse(result.has_minimum_data())
 
+    def test_repeated_title_uses_the_opening_sentence_as_the_company(self):
+        text = """Job Description - Dir, Software Engineering - Remote (2387724)
+
+Dir, Software Engineering - Remote
+-2387724
+Optum Tech is a global leader in health care innovation. Our teams develop cutting-edge solutions that help people live healthier lives and help make the health system work better for everyone.
+
+As the Director, Adobe Experience Platform Engineering, you will lead the engineering teams that build UnitedHealthcare's enterprise Adobe Experience Cloud ecosystem.
+
+At UnitedHealth Group, our mission is to help people live healthier lives and help make the health system work better for everyone.
+"""
+        parsed = parse_copied_job_text(text)
+        self.assertEqual(parsed["company"], "Optum Tech")
+        self.assertEqual(parsed["job_title"], "Dir, Software Engineering - Remote")
+        self.assertTrue(
+            parsed["job_description"].startswith(
+                "Optum Tech is a global leader in health care innovation."
+            )
+        )
+        self.assertNotIn("-2387724", parsed["job_description"])
+        self.assertIn("UnitedHealth Group", parsed["job_description"])
+
+        page = (
+            "<!DOCTYPE html><html><body><pre>"
+            + html.escape(text)
+            + "</pre></body></html>"
+        )
+        result = extract_from_html(page, "https://careers.example.com/job/2387724")
+        self.assertEqual(result.company, "Optum Tech")
+        self.assertEqual(result.job_title, "Dir, Software Engineering - Remote")
+
+    def test_structured_paste_replaces_a_repeated_title_company(self):
+        description = (
+            "-2387724\n\n"
+            "Optum Tech is a global leader in health care innovation. "
+            "Our teams develop cutting-edge solutions that help people live healthier lives.\n\n"
+            "At UnitedHealth Group, our mission is to help people live healthier lives."
+        )
+        page = (
+            "<!DOCTYPE html><html><body>"
+            '<h1 data-testid="job-title">Job Description - Dir, Software Engineering - Remote (2387724)</h1>'
+            '<div class="company" data-testid="inlineHeader-companyName">'
+            "Dir, Software Engineering - Remote</div>"
+            '<div id="jobDescriptionText"><pre>'
+            + html.escape(description)
+            + "</pre></div></body></html>"
+        )
+        result = extract_from_html(page, "https://careers.example.com/job/2387724")
+        self.assertEqual(result.company, "Optum Tech")
+        self.assertEqual(result.job_title, "Dir, Software Engineering - Remote")
+        self.assertTrue(result.job_description.startswith("Optum Tech is a global leader"))
+        self.assertNotIn("UnitedHealth Group", result.company)
+
     def test_a_paragraph_is_not_a_job_posting(self):
         self.assertIsNone(
             parse_copied_job_text("We build connectivity products for data centers. " * 12)
