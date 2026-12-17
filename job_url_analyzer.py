@@ -139,7 +139,10 @@ def _normalize_job_description(value: Optional[str]) -> Optional[str]:
     if not value:
         return None
     if "<" in value and ">" in value:
-        parsed = _html_element_to_text(BeautifulSoup(value, "html.parser"))
+        # JobPosting descriptions are often several sibling tags, not one root.
+        # Parsing without a wrapper makes find() return only the first paragraph.
+        wrapped = BeautifulSoup(f"<div>{value}</div>", "html.parser")
+        parsed = _html_element_to_text(wrapped.find("div") or wrapped)
         if parsed:
             return parsed
     return _clean_description_text(value)
